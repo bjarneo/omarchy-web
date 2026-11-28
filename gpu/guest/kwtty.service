@@ -1,0 +1,11 @@
+[Unit]
+Description=unkernel kwtty vsock terminal server
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/bin/kwbox tty serve
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

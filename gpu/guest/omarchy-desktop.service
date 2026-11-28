@@ -1,0 +1,13 @@
+[Unit]
+Description=Omarchy desktop on the browser tab GPU
+ConditionPathExists=/dev/dri/card0
+After=seatd.service systemd-udevd.service systemd-user-sessions.service
+Wants=seatd.service
+
+[Service]
+ExecStart=/usr/local/bin/omarchy-desktop
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

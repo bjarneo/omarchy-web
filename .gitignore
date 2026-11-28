@@ -1,0 +1,23 @@
+# Generated disk images & build caches (too large for git)
+gpu/arch.ext4
+gpu/omarchy.img
+gpu/omarchy.erofs
+gpu/.omarchy-ready
+gpu/build.log
+gpu/cache/
+gpu/stage/
+gpu/debug/
+gpu/web/distros/arch.ext4
+gpu/web/distros/omarchy.erofs
+gpu/web/distros/omarchy.manifest.json
+gpu/web/distros/chunks/
+
+# Root tabc runtime caches & binaries
+cache/
+tabc-linux-amd64/
+home/
+share/
+
+# GitHub Pages build output (deployed via GitHub Actions or gh-pages)
+pages/
+node_modules/

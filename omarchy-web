@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Boot the Omarchy terminal environment inside a browser tab, using tabc
+# (https://github.com/fzakaria/tabc): Linux compiled to WebAssembly, one tab per container.
+#
+#   ./omarchy-web            open in your own browser (a visible tab)
+#   ./omarchy-web --headless run in headless Chromium, terminal only
+#   ./omarchy-web --link     print a URL to open yourself
+#   ./omarchy-web --check    boot headless, verify the environment, exit
+set -euo pipefail
+
+DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TABC_VERSION=v1.1.0
+TABC="$DIR/tabc-linux-amd64/tabc"
+OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current
+
+mode=--open tty=-it check=0
+case "${1:-}" in
+  --headless) mode= ;;
+  --check) mode= tty= check=1 ;;
+  --link) mode=--link ;;
+  "" | --open) ;;
+  *) echo "usage: $0 [--open|--link|--headless|--check]" >&2; exit 2 ;;
+esac
+
+# 1. Fetch tabc once, and refuse it unless it matches the release checksum.
+if [[ ! -x $TABC ]]; then
+  base=https://github.com/fzakaria/tabc/releases/download/$TABC_VERSION
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL "$base/tabc-linux-amd64.tar.gz" -o "$tmp/tabc-linux-amd64.tar.gz"
+  curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"
+  (cd "$tmp" && grep ' tabc-linux-amd64.tar.gz$' SHA256SUMS | sha256sum -c -)
+  tar -xzf "$tmp/tabc-linux-amd64.tar.gz" -C "$DIR"
+fi
+
+# 2. Hand the guest the current theme and Omarchy's prompt config.
+mkdir -p "$DIR/home" "$DIR/cache/apk" "$DIR/share"
+theme_colors="$STATE/theme/colors.toml"
+[[ -r $theme_colors ]] || theme_colors="$OMARCHY_PATH/themes/tokyo-night/colors.toml"
+cp "$theme_colors" "$DIR/share/colors.toml"
+cp "$OMARCHY_PATH/config/starship.toml" "$DIR/share/starship.toml"
+cp "$OMARCHY_PATH/config/btop/btop.conf" "$DIR/share/btop.conf"
+cp "$DIR/guest/boot.sh" "$DIR/share/boot.sh"
+cat "$STATE/theme.name" > "$DIR/share/theme.name" 2>/dev/null || echo tokyo-night > "$DIR/share/theme.name"
+
+# 3. Boot. The guest is aarch64 Alpine; Omarchy's shell scripts are mounted read-only.
+export TABC_CHROMIUM=${TABC_CHROMIUM:-$(command -v chromium || command -v google-chrome-stable || true)}
+exec "$TABC" run $tty $mode \
+  --name omarchy --cpus 2 -m 2g \
+  -e TERM=xterm-256color -e LANG=C.UTF-8 -e EDITOR=nvim -e OMARCHY_WEB_CHECK=$check \
+  -v "$OMARCHY_PATH:/usr/share/omarchy:ro" \
+  -v "$DIR/share:/omarchy-web:ro" \
+  -v "$DIR/home:/root" \
+  -v "$DIR/cache/apk:/etc/apk/cache" \
+  alpine:3.22 sh /omarchy-web/boot.sh

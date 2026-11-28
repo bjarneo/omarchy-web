@@ -1,0 +1,13 @@
+[Unit]
+Description=Seat management daemon (VT-less for unkernel)
+ConditionPathExists=/dev/dri/card0
+After=systemd-udevd.service
+
+[Service]
+Environment=SEATD_VTBOUND=0
+ExecStart=/usr/bin/seatd -g video
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
