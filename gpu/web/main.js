@@ -9,7 +9,16 @@ const params = new URLSearchParams(location.search);
 const appEl = document.querySelector(".app");
 const displayFrame = document.getElementById("display-frame");
 const canvas = document.getElementById("screen");
-const ctx = canvas.getContext("2d");
+const ctx = canvas.getContext("2d", { alpha: false });
+
+// Dedicated tiny offscreen canvas for reveal probing so getImageData is NEVER
+// called on #screen (preserves hardware GPU-to-GPU ImageBitmap compositing).
+const PROBE_W = 32;
+const PROBE_H = 18;
+const probeCanvas = typeof OffscreenCanvas !== "undefined"
+  ? new OffscreenCanvas(PROBE_W, PROBE_H)
+  : Object.assign(document.createElement("canvas"), { width: PROBE_W, height: PROBE_H });
+const probeCtx = probeCanvas.getContext("2d", { willReadFrequently: true, alpha: false });
 
 const stateLabel = document.getElementById("state-label");
 const launcherEl = document.getElementById("launcher");
@@ -60,15 +69,22 @@ let bootAbort = null;
 let cancelled = false;
 let shown = false;
 let rafId = 0;
+let eventDrivenGpu = false;
 let timerId = 0;
 let bootStartedAt = 0;
 let frameCount = 0;
 let lastFpsAt = 0;
 let renderMode = "virtio-gpu 3D";
 let bootProgressPct = 0;
+let lastRenderedPct = -1;
+let lastRenderedMeta = "";
+let lastRenderedStage = "";
+let lastRenderedStep = "";
+let lastRenderedUptime = "";
+let lastRenderedGpu = "";
 let downloadedBytes = 0;
-let estimatedBootBytes = 140 * 1024 * 1024;
-let imageSource = null; // { kind: "erofs", totalSize, estBootBytes } | { kind: "local", totalSize, estBootBytes }
+let estimatedBootBytes = 110 * 1024 * 1024;
+let imageSource = null; // { kind: "erofs", totalSize, estBootBytes, manifest } | { kind: "local", totalSize, estBootBytes }
 let firstGpuFrameAt = 0;
 let lastRevealProbeAt = 0;
 
@@ -78,6 +94,9 @@ let disarmTimer = 0;
 const consoleLines = [];
 const MAX_CONSOLE_LINES = 600;
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b[()][0-9A-Za-z]|\x1b[=>78]/g;
+let consoleRafId = 0;
+let consoleDirty = false;
+let tailDirty = false;
 
 function fmtMB(bytes) {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 ** 3)).toFixed(2)} GB`;
@@ -90,14 +109,27 @@ function setState(state, label) {
 }
 
 function setProgress(pct, stageText) {
-  bootProgressPct = Math.max(bootProgressPct, Math.min(100, Math.round(pct)));
-  if (stageText) bootStageText.textContent = stageText;
-  bootProgressFill.style.width = `${Math.max(2, bootProgressPct)}%`;
-  bootProgressBar.setAttribute("aria-valuenow", String(bootProgressPct));
-  bootProgressMeta.textContent = `${bootProgressPct}% · ${fmtMB(downloadedBytes)} streamed`;
+  const nextPct = Math.max(bootProgressPct, Math.min(100, Math.round(pct)));
+  bootProgressPct = nextPct;
+  if (stageText && stageText !== lastRenderedStage) {
+    lastRenderedStage = stageText;
+    bootStageText.textContent = stageText;
+  }
+  if (nextPct !== lastRenderedPct) {
+    lastRenderedPct = nextPct;
+    bootProgressFill.style.transform = `scaleX(${Math.max(0.02, nextPct / 100)})`;
+    bootProgressBar.setAttribute("aria-valuenow", String(nextPct));
+  }
+  const meta = `${nextPct}% · ${fmtMB(downloadedBytes)} streamed`;
+  if (meta !== lastRenderedMeta) {
+    lastRenderedMeta = meta;
+    bootProgressMeta.textContent = meta;
+  }
 }
 
 function setStep(activeStep) {
+  if (activeStep === lastRenderedStep) return;
+  lastRenderedStep = activeStep;
   const order = ["kernel", "rootfs", "systemd", "desktop"];
   const idx = order.indexOf(activeStep);
   for (const el of bootStepEls) {
@@ -107,13 +139,33 @@ function setStep(activeStep) {
   }
 }
 
+function flushConsoleDom() {
+  consoleRafId = 0;
+  if (consoleDirty && !consoleDrawer.hidden) {
+    consoleDirty = false;
+    consoleOut.textContent = consoleLines.join("\n");
+    consoleOut.scrollTop = consoleOut.scrollHeight;
+  }
+  if (tailDirty && !shown && !bootOverlay.hidden) {
+    tailDirty = false;
+    bootTailEl.textContent = consoleLines.slice(-8).join("\n");
+    bootTailEl.scrollTop = bootTailEl.scrollHeight;
+  }
+}
+
+function scheduleConsoleFlush() {
+  if (consoleRafId) return;
+  if ((consoleDirty && !consoleDrawer.hidden) || (tailDirty && !shown && !bootOverlay.hidden)) {
+    consoleRafId = requestAnimationFrame(flushConsoleDom);
+  }
+}
+
 function appendConsole(text) {
   const clean = text.replace(ANSI_RE, "").replace(/\r/g, "");
   if (!clean.trim()) return;
   for (const line of clean.split("\n")) {
     if (!line.trim()) continue;
     consoleLines.push(line);
-    if (consoleLines.length > MAX_CONSOLE_LINES) consoleLines.shift();
 
     if (!shown && vm) {
       if (line.includes("EXT4-fs") || line.includes("erofs") || line.includes("kwblk")) {
@@ -128,14 +180,16 @@ function appendConsole(text) {
         setStep("desktop");
         setProgress(Math.max(bootProgressPct, 86), "Launching Hyprland compositor & Quickshell…");
       } else if (line.includes("renderer loaded")) {
-        setProgress(Math.max(bootProgressPct, 94), "WebGL2 virgl renderer active — waiting for first frame…");
+        setProgress(Math.max(bootProgressPct, 92), "WebGL2 virgl renderer ready — launching desktop…");
       }
     }
   }
-  consoleOut.textContent = consoleLines.join("\n");
-  consoleOut.scrollTop = consoleOut.scrollHeight;
-  bootTailEl.textContent = consoleLines.slice(-8).join("\n");
-  bootTailEl.scrollTop = bootTailEl.scrollHeight;
+  if (consoleLines.length > MAX_CONSOLE_LINES) {
+    consoleLines.splice(0, consoleLines.length - MAX_CONSOLE_LINES);
+  }
+  consoleDirty = true;
+  if (!shown) tailDirty = true;
+  scheduleConsoleFlush();
 }
 
 const IS_LOCAL_DEV = location.hostname === "127.0.0.1" || location.hostname === "localhost";
@@ -173,7 +227,6 @@ async function ensureServiceWorker() {
   try {
     const reg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
     await navigator.serviceWorker.ready;
-    // Wait briefly for clients.claim() to attach the SW controller on first visit.
     if (!navigator.serviceWorker.controller) {
       await new Promise((resolve) => {
         const t = setTimeout(resolve, 1200);
@@ -183,9 +236,6 @@ async function ensureServiceWorker() {
         }, { once: true });
       });
     }
-    // Reload once if we still lack COOP/COEP or SW control (e.g. first visit or
-    // after Ctrl+Shift+R hard refresh). Use a 10s timestamp guard so a future
-    // manual hard refresh can recover without looping.
     const needsReload = !crossOriginIsolated || !navigator.serviceWorker.controller;
     const lastReload = Number(sessionStorage.getItem("omarchy-sw-reload-at") || 0);
     if (needsReload && reg.active && Date.now() - lastReload > 10000) {
@@ -203,49 +253,48 @@ async function ensureServiceWorker() {
 // omarchy.erofs never 404s even if SW is disabled, blocked, or hard-refreshed).
 function makeDirectChunkedDisk(manifest) {
   const { totalSize, chunkSize, chunks, etag } = manifest;
+  const ver = etag ? `?v=${encodeURIComponent(String(etag).replace(/"/g, ""))}` : "";
   const base = new URL("./distros/", location.href);
   const blockCache = new Map();
   const CACHE_BLK = 256 * 1024;
-  const MAX_BLOCKS = 256; // 64 MiB LRU cache
+  const MAX_BLOCKS = 384; // 96 MiB LRU cache
 
   async function fetchRange(start, end) {
     const first = Math.floor(start / chunkSize);
     const last = Math.floor(end / chunkSize);
-    const out = new Uint8Array(end - start + 1);
-    let pos = 0;
-    for (let idx = first; idx <= last; idx++) {
+    const fetchOne = async (idx) => {
       const cStart = idx * chunkSize;
       const relStart = idx === first ? start - cStart : 0;
       const relEnd = idx === last ? end - cStart : chunkSize - 1;
-      const url = new URL(chunks[idx], base).href;
-      let buf;
+      const url = new URL(chunks[idx] + ver, base).href;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const res = await fetch(url, { headers: { Range: `bytes=${relStart}-${relEnd}` } });
-          if (res.status === 206) {
-            buf = new Uint8Array(await res.arrayBuffer());
-            break;
-          }
-          if (res.ok) {
-            buf = new Uint8Array(await res.arrayBuffer()).subarray(relStart, relEnd + 1);
-            break;
-          }
+          if (res.status === 206) return new Uint8Array(await res.arrayBuffer());
+          if (res.ok) return new Uint8Array(await res.arrayBuffer()).subarray(relStart, relEnd + 1);
         } catch {}
         await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
       }
-      if (!buf) throw new Error(`Failed to fetch chunk ${chunks[idx]}`);
+      throw new Error(`Failed to fetch chunk ${chunks[idx]}`);
+    };
+    const indices = [];
+    for (let idx = first; idx <= last; idx++) indices.push(idx);
+    const parts = await Promise.all(indices.map(fetchOne));
+    const out = new Uint8Array(end - start + 1);
+    let pos = 0;
+    for (const buf of parts) {
       out.set(buf, pos);
       pos += buf.byteLength;
       downloadedBytes += buf.byteLength;
-      if (vm && !shown) {
-        const frac = Math.min(1, downloadedBytes / estimatedBootBytes);
-        setProgress(Math.max(bootProgressPct, 22 + Math.round(frac * 38)));
-      }
+    }
+    if (vm && !shown) {
+      const frac = Math.min(1, downloadedBytes / estimatedBootBytes);
+      setProgress(Math.max(bootProgressPct, 22 + Math.round(frac * 38)));
     }
     return out;
   }
 
-  async function getBlock(bi) {
+  function getBlock(bi) {
     let p = blockCache.get(bi);
     if (p) {
       blockCache.delete(bi);
@@ -254,7 +303,10 @@ function makeDirectChunkedDisk(manifest) {
     }
     const start = bi * CACHE_BLK;
     const end = Math.min(totalSize - 1, start + CACHE_BLK - 1);
-    p = fetchRange(start, end);
+    p = fetchRange(start, end).catch((err) => {
+      if (blockCache.get(bi) === p) blockCache.delete(bi);
+      throw err;
+    });
     blockCache.set(bi, p);
     if (blockCache.size > MAX_BLOCKS) {
       blockCache.delete(blockCache.keys().next().value);
@@ -266,15 +318,23 @@ function makeDirectChunkedDisk(manifest) {
     size: totalSize,
     identity: `chunked-erofs ${etag || totalSize}`,
     async read(off, len) {
+      const firstBi = Math.floor(off / CACHE_BLK);
+      const lastBi = Math.floor((off + len - 1) / CACHE_BLK);
+      const blks = [];
+      for (let bi = firstBi; bi <= lastBi; bi++) blks.push(getBlock(bi));
+      const resolved = await Promise.all(blks);
+      if (firstBi === lastBi) {
+        const inBlk = off - firstBi * CACHE_BLK;
+        return resolved[0].subarray(inBlk, inBlk + len);
+      }
       const out = new Uint8Array(len);
       let pos = 0;
-      while (pos < len) {
+      for (let i = 0; i < resolved.length; i++) {
+        const bi = firstBi + i;
         const cur = off + pos;
-        const bi = Math.floor(cur / CACHE_BLK);
         const inBlk = cur - bi * CACHE_BLK;
         const take = Math.min(len - pos, CACHE_BLK - inBlk);
-        const blk = await getBlock(bi);
-        out.set(blk.subarray(inBlk, inBlk + take), pos);
+        out.set(resolved[i].subarray(inBlk, inBlk + take), pos);
         pos += take;
       }
       return out;
@@ -342,13 +402,13 @@ async function runPreflight() {
     if (mRes.ok) {
       const m = await mRes.json();
       if (m && m.totalSize > 0) {
-        estimatedBootBytes = m.estimatedBootBytes || Math.min(m.totalSize, 160 * 1024 * 1024);
+        estimatedBootBytes = m.estimatedBootBytes || Math.min(m.totalSize, 120 * 1024 * 1024);
         imageSource = { kind: "erofs", totalSize: m.totalSize, estBootBytes: estimatedBootBytes, manifest: m };
         disksReady = true;
         pfDisk.dataset.ok = "true";
         pfDisk.textContent = "Omarchy 4.5 EROFS";
         downloadNoticeText.textContent =
-          `Streams ~${fmtMB(estimatedBootBytes)} on boot (${fmtMB(m.totalSize)} compressed image, lazy-loaded)`;
+          `Streams ~${fmtMB(estimatedBootBytes)} on boot (${fmtMB(m.totalSize)} compressed, cached locally)`;
       }
     }
   } catch {}
@@ -362,7 +422,7 @@ async function runPreflight() {
         const force = params.get("force") === "1";
         disksReady = !!(st.arch?.exists && st.omarchy?.exists && (st.ready !== false || force));
         if (disksReady) {
-          estimatedBootBytes = 150 * 1024 * 1024;
+          estimatedBootBytes = 120 * 1024 * 1024;
           imageSource = {
             kind: "local",
             totalSize: (st.arch.size || 0) + (st.omarchy.size || 0),
@@ -371,7 +431,7 @@ async function runPreflight() {
           pfDisk.dataset.ok = "true";
           pfDisk.textContent = "Omarchy 4.5 ready";
           downloadNoticeText.textContent =
-            `Streams ~${fmtMB(estimatedBootBytes)} on boot (15 MB Wasm kernel + lazy OS blocks)`;
+            `Streams ~${fmtMB(estimatedBootBytes)} on boot (11 MB Wasm kernel + lazy OS blocks)`;
         } else {
           pfDisk.dataset.ok = "warn";
           pfDisk.textContent = st.omarchy?.exists ? "Building image…" : "Run gpu/build.sh";
@@ -392,29 +452,39 @@ async function runPreflight() {
   bootBtn.disabled = !browserReady || !disksReady;
 }
 
-// Check whether the desktop has actually painted (wallpaper or windows),
-// not just Hyprland's initial empty black screen before Quickshell finishes.
+// Check whether the real desktop (wallpaper / bar / windows) has painted using a
+// tiny offscreen downsample so #screen never incurs a GPU->CPU getImageData readback,
+// and a lone centered pointer or warning banner cannot falsely trigger reveal.
 function hasDesktopPixels() {
+  if (!probeCtx) return true;
   try {
-    const pts = [[300, 200], [640, 360], [980, 220], [420, 520], [900, 520]];
-    let sum = 0;
-    for (const [x, y] of pts) {
-      const d = ctx.getImageData(x, y, 1, 1).data;
-      sum += d[0] + d[1] + d[2];
+    probeCtx.drawImage(canvas, 0, 0, PROBE_W, PROBE_H);
+    const data = probeCtx.getImageData(0, 0, PROBE_W, PROBE_H).data;
+    let lit = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] + data[i + 1] + data[i + 2] > 28) lit++;
     }
-    return sum > 180;
+    // Require >= 15% of the 32x18 desktop grid to be non-black
+    return lit >= 85;
   } catch {
     return true;
   }
 }
 
-// ── Frame loop ─────────────────────────────────────────────────────
+// ── Frame loop (event-driven for 3D virgl, rAF fallback for 2D) ───
+function setGpuLabel(text) {
+  if (text !== lastRenderedGpu) {
+    lastRenderedGpu = text;
+    telGpu.textContent = text;
+  }
+}
+
 function markDisplayLive(mode) {
   if (shown) return;
   shown = true;
   renderMode = mode;
   setProgress(100, "Omarchy desktop ready");
-  telGpu.textContent = mode;
+  setGpuLabel(mode);
   bootOverlay.hidden = true;
   setState("running", "Running");
   btnShot.hidden = false;
@@ -422,6 +492,10 @@ function markDisplayLive(mode) {
   btnAudio.hidden = false;
   focusHint.hidden = true;
   setCaptured(true);
+  // Switch clock cadence from 100ms (boot stopwatch) to 1000ms (uptime + fps)
+  clearInterval(timerId);
+  timerId = setInterval(updateClock, 1000);
+  updateClock();
   log(`desktop live (${mode}) after ${((performance.now() - bootStartedAt) / 1000).toFixed(1)}s`);
 }
 
@@ -430,25 +504,27 @@ function maybeRevealDesktop(mode, now) {
   if (!firstGpuFrameAt) {
     firstGpuFrameAt = now;
     renderMode = mode;
-    telGpu.textContent = mode;
+    setGpuLabel(mode);
     setStep("desktop");
     setProgress(95, "Starting Quickshell bar & Tokyo Night desktop…");
     log(`first GPU frame (${mode}) after ${((now - bootStartedAt) / 1000).toFixed(1)}s — waiting for desktop shell`);
   }
-  if (now - lastRevealProbeAt >= 400) {
+  if (now - lastRevealProbeAt >= 250) {
     lastRevealProbeAt = now;
     const waitedMs = now - firstGpuFrameAt;
-    if (hasDesktopPixels() || waitedMs > 75000) {
+    if (hasDesktopPixels() || waitedMs > 45000) {
       markDisplayLive(mode);
-    } else if (waitedMs > 5000 && bootProgressPct < 99) {
-      setProgress(Math.min(99, 95 + Math.floor(waitedMs / 8000)));
+    } else if (waitedMs > 3000 && bootProgressPct < 99) {
+      setProgress(Math.min(99, 95 + Math.floor(waitedMs / 5000)));
     }
   }
 }
 
-function drawLoop(now) {
+function paintOnce(now) {
+  rafId = 0;
   if (!vm) return;
-  const g = vm.gl?.gpu?.drawFrame(ctx);
+  const gpu = vm.gl?.gpu;
+  const g = gpu?.drawFrame(ctx);
   if (g === true) {
     frameCount++;
     maybeRevealDesktop("virtio-gpu 3D (virgl)", now);
@@ -459,34 +535,59 @@ function drawLoop(now) {
         canvas.width = f.width;
         canvas.height = f.height;
         telRes.textContent = `${f.width}×${f.height}`;
+        updateCanvasRect();
       }
       ctx.putImageData(new ImageData(f.data, f.width, f.height), 0, 0);
       frameCount++;
       maybeRevealDesktop("framebuffer 2D", now);
     }
   } else if (firstGpuFrameAt && !shown) {
-    // Re-check periodically even while waiting for next damage frame
     maybeRevealDesktop(renderMode, now);
   }
-  if (now - lastFpsAt >= 1000) {
-    if (shown) telGpu.textContent = `${renderMode} · ${frameCount} fps`;
-    frameCount = 0;
-    lastFpsAt = now;
+
+  // Only keep continuous rAF running if not event-driven (2D fallback or before 3D scanout attaches)
+  if (!eventDrivenGpu || !shown) {
+    if (!eventDrivenGpu) rafId = requestAnimationFrame(paintOnce);
   }
-  rafId = requestAnimationFrame(drawLoop);
+}
+
+function scheduleGpuPaint() {
+  if (!vm || rafId) return;
+  rafId = requestAnimationFrame(paintOnce);
 }
 
 function updateClock() {
   if (!bootStartedAt) return;
-  const s = (performance.now() - bootStartedAt) / 1000;
+  const now = performance.now();
+  const s = (now - bootStartedAt) / 1000;
   const mm = String(Math.floor(s / 60)).padStart(2, "0");
-  const ss = (s % 60).toFixed(1).padStart(4, "0");
-  bootTimerEl.textContent = `${mm}:${ss}`;
-  telUptime.textContent = shown ? `up ${mm}:${String(Math.floor(s % 60)).padStart(2, "0")}` : `booting ${mm}:${ss}`;
-  // Gentle time-based progress creep during silent systemd/Hyprland init so progress never looks frozen
-  if (!shown && vm && bootProgressPct >= 40 && bootProgressPct < 92) {
-    const target = Math.min(92, 42 + Math.floor(s * 1.4));
-    if (target > bootProgressPct) setProgress(target);
+  if (shown) {
+    const up = `up ${mm}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+    if (up !== lastRenderedUptime) {
+      lastRenderedUptime = up;
+      telUptime.textContent = up;
+    }
+    if (now - lastFpsAt >= 900) {
+      setGpuLabel(`${renderMode} · ${frameCount} fps`);
+      frameCount = 0;
+      lastFpsAt = now;
+    }
+  } else {
+    const ss = (s % 60).toFixed(1).padStart(4, "0");
+    bootTimerEl.textContent = `${mm}:${ss}`;
+    const up = `booting ${mm}:${ss}`;
+    if (up !== lastRenderedUptime) {
+      lastRenderedUptime = up;
+      telUptime.textContent = up;
+    }
+    if (firstGpuFrameAt) {
+      maybeRevealDesktop(renderMode, now);
+    }
+    // Gentle time-based progress creep during silent systemd/Hyprland init so progress never looks frozen
+    if (vm && bootProgressPct >= 40 && bootProgressPct < 92) {
+      const target = Math.min(92, 42 + Math.floor(s * 2.2));
+      if (target > bootProgressPct) setProgress(target);
+    }
   }
 }
 
@@ -520,6 +621,12 @@ async function boot() {
   firstGpuFrameAt = 0;
   lastRevealProbeAt = 0;
   bootProgressPct = 0;
+  lastRenderedPct = -1;
+  lastRenderedMeta = "";
+  lastRenderedStage = "";
+  lastRenderedStep = "";
+  lastRenderedUptime = "";
+  lastRenderedGpu = "";
   downloadedBytes = 0;
   bootStartedAt = performance.now();
   lastFpsAt = bootStartedAt;
@@ -549,9 +656,6 @@ async function boot() {
 
     if (isErofs) {
       const erofsUrl = new URL("./distros/omarchy.erofs", location.href).href;
-      // Probe whether sw.js is actively intercepting virtual distros/omarchy.erofs.
-      // If not (e.g. hard refresh or SW disabled), fall back seamlessly to direct
-      // chunked HTTP reads so distros/omarchy.erofs can never 404.
       let swServesErofs = false;
       try {
         const probe = await fetch(erofsUrl, { method: "HEAD", signal: bootAbort.signal });
@@ -617,6 +721,10 @@ async function boot() {
     btnShot.hidden = false;
     btnAudio.hidden = false;
 
+    // Pre-warm virgl.mjs + virgl.wasm + WebGL2 context in parallel while Linux boots
+    // so Hyprland hits a warm renderer with zero 300ms stall on first GL call!
+    vm.gl?.load?.().catch(() => {});
+
     const decoder = new TextDecoder();
     vm.onOutput((b) => {
       appendConsole(decoder.decode(b, { stream: true }));
@@ -635,7 +743,15 @@ async function boot() {
       }
     });
 
-    rafId = requestAnimationFrame(drawLoop);
+    // Event-driven 3D frame scheduling: zero idle rAF callbacks when screen is static!
+    if (vm.gl?.gpu) {
+      eventDrivenGpu = true;
+      vm.gl.gpu.onFrame = scheduleGpuPaint;
+      scheduleGpuPaint();
+    } else {
+      eventDrivenGpu = false;
+      rafId = requestAnimationFrame(paintOnce);
+    }
   } catch (err) {
     if (cancelled || bootAbort?.signal.aborted) return;
     log(`boot failed: ${err?.stack ?? err}`);
@@ -648,9 +764,16 @@ async function boot() {
 }
 
 function cleanupVm() {
+  if (vm?.gl?.gpu) vm.gl.gpu.onFrame = undefined;
   cancelAnimationFrame(rafId);
+  cancelAnimationFrame(consoleRafId);
+  cancelAnimationFrame(pointerRafId);
   clearInterval(timerId);
   rafId = 0;
+  consoleRafId = 0;
+  pointerRafId = 0;
+  pendingPointer = null;
+  eventDrivenGpu = false;
   timerId = 0;
   bootAbort = null;
   vm = null;
@@ -672,9 +795,6 @@ function cleanupVm() {
 }
 
 // ── Keyboard & pointer passthrough (evdev) ─────────────────────────
-// Host Linux/Hyprland/Omarchy compositors intercept physical Super before the
-// browser sees it. Support Right Alt (incl. AltGraph on EU/Nordic keyboards),
-// Ctrl+Alt+<key> -> Super+<key>, a one-shot Super button, and clickable chords.
 const KEY_LEFTMETA = 125;
 const KEY_LEFTCTRL = 29;
 const KEY_RIGHTCTRL = 97;
@@ -725,8 +845,6 @@ function isTextControl(el) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
 }
 
-// Capture on window (capture phase) whenever the display is active so keys never
-// get lost if canvas focus shifts, while staying out of the way of Console input.
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (armed) { disarmBoot(); return; }
@@ -737,7 +855,6 @@ window.addEventListener("keydown", (e) => {
   const k = mapCode(e);
   if (!k) return;
 
-  // One-shot sticky Super: wrap the next non-modifier keypress in guest Super
   if (superSticky && k !== KEY_LEFTMETA && k !== KEY_LEFTCTRL && k !== KEY_RIGHTCTRL && k !== KEY_LEFTALT && k !== KEY_RIGHTALT) {
     e.preventDefault();
     e.stopPropagation();
@@ -746,7 +863,6 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  // Ctrl + Alt + <key> -> Guest Super + <key> (works on Omarchy/Hyprland/macOS hosts!)
   const isModOnly = k === KEY_LEFTCTRL || k === KEY_RIGHTCTRL || k === KEY_LEFTALT || k === KEY_RIGHTALT || k === KEY_LEFTMETA;
   if (e.ctrlKey && e.altKey && !isAltRight(e) && !isModOnly) {
     e.preventDefault();
@@ -795,15 +911,24 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// Cached canvas bounding box (zero getBoundingClientRect() layout checks on pointermove!)
+let canvasRect = null;
+function updateCanvasRect() {
+  canvasRect = canvas.getBoundingClientRect();
+}
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(updateCanvasRect).observe(canvas);
+}
+window.addEventListener("resize", updateCanvasRect, { passive: true });
 document.addEventListener("fullscreenchange", () => {
+  updateCanvasRect();
   if (document.fullscreenElement && shown) {
     setCaptured(true);
     navigator.keyboard?.lock?.().catch(() => {});
   }
 });
 
-// Click anywhere on the display frame or canvas to capture keyboard & focus!
-displayFrame.addEventListener("pointerdown", (e) => {
+displayFrame.addEventListener("pointerdown", () => {
   if (!shown) return;
   if (!consoleDrawer.hidden) toggleConsole(false);
   setCaptured(true);
@@ -811,31 +936,55 @@ displayFrame.addEventListener("pointerdown", (e) => {
 
 const BTN = [0x110, 0x112, 0x111]; // left, middle, right
 const pointerPos = (e) => {
-  const r = canvas.getBoundingClientRect();
+  const r = canvasRect && canvasRect.width > 0 ? canvasRect : (canvasRect = canvas.getBoundingClientRect());
   return [
     Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
     Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
   ];
 };
 
-canvas.addEventListener("pointermove", (e) => vm?.evdev?.moveTo(...pointerPos(e)));
+// Frame-coalesced pointer motion so high-polling-rate mice don't flood guest evdev
+let pendingPointer = null;
+let pointerRafId = 0;
+function flushPointerMove() {
+  pointerRafId = 0;
+  if (!pendingPointer || !vm?.evdev) return;
+  const [x, y] = pendingPointer;
+  pendingPointer = null;
+  vm.evdev.moveTo(x, y);
+}
+
+canvas.addEventListener("pointermove", (e) => {
+  if (!shown || !vm?.evdev) return;
+  pendingPointer = pointerPos(e);
+  if (!pointerRafId) pointerRafId = requestAnimationFrame(flushPointerMove);
+}, { passive: true });
+
 canvas.addEventListener("pointerdown", (e) => {
-  if (shown) setCaptured(true);
+  if (!shown) return;
+  setCaptured(true);
   audio?.resume();
+  if (pointerRafId) {
+    cancelAnimationFrame(pointerRafId);
+    pointerRafId = 0;
+  }
+  pendingPointer = null;
   vm?.evdev?.moveTo(...pointerPos(e));
   vm?.evdev?.tabletButton(BTN[e.button] ?? BTN[0], true);
 });
 canvas.addEventListener("pointerup", (e) => {
+  if (!shown) return;
+  flushPointerMove();
   vm?.evdev?.tabletButton(BTN[e.button] ?? BTN[0], false);
 });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("wheel", (e) => {
-  if (!vm?.evdev) return;
+  if (!shown || !vm?.evdev) return;
+  flushPointerMove();
   vm.evdev.tabletWheel(e.deltaY < 0 ? 1 : -1);
   e.preventDefault();
 }, { passive: false });
 
-// Clickable dock shortcut buttons (work even when host Omarchy owns Super)
 btnSuperSticky?.addEventListener("click", () => {
   setSuperSticky(!superSticky);
   if (shown) setCaptured(true);
@@ -878,6 +1027,10 @@ function toggleConsole(open) {
   consoleDrawer.hidden = !next;
   btnConsole.setAttribute("aria-expanded", String(next));
   if (next) {
+    if (consoleDirty) {
+      consoleDirty = false;
+      consoleOut.textContent = consoleLines.join("\n");
+    }
     consoleOut.scrollTop = consoleOut.scrollHeight;
     consoleInput.focus();
   }
@@ -886,6 +1039,7 @@ btnConsole.addEventListener("click", () => toggleConsole());
 btnConsoleClose.addEventListener("click", () => toggleConsole(false));
 btnConsoleClear.addEventListener("click", () => {
   consoleLines.length = 0;
+  consoleDirty = false;
   consoleOut.textContent = "";
 });
 

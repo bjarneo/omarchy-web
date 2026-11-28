@@ -106,53 +106,10 @@ sudo -u "$OMARCHY_USER" -H bash -lc '
     sed -i "s/local omarchy_monitor_scale = .*/local omarchy_monitor_scale = 1/" "$HOME/.config/hypr/monitors.lua"
     sed -i "s/local omarchy_gdk_scale = .*/local omarchy_gdk_scale = 1/" "$HOME/.config/hypr/monitors.lua"
   fi
-
-  # Software cursor (unkernel virtio-gpu cursorq is a no-op) + browser tuning
-  cat > "$HOME/.config/hypr/browser.lua" <<EOF
-hl.config({
-  cursor = {
-    no_hardware_cursors = 1,
-  },
-})
-EOF
-  if ! grep -q "hypr.browser" "$HOME/.config/hypr/hyprland.lua"; then
-    echo '\''require("hypr.browser")'\'' >> "$HOME/.config/hypr/hyprland.lua"
-  fi
 '
 
-# Lightweight shims in /usr/local/bin (ahead of /usr/share/omarchy/bin in PATH)
-# so background hardware/cloud pollers don't burn 4 cores of emulated CPU at boot.
-cat > /usr/local/bin/magick <<'MAGICK'
-#!/bin/sh
-echo "1280 720"
-MAGICK
-chmod 0755 /usr/local/bin/magick
-
-for noop in omarchy-agent-usage-update omarchy-powerprofiles-init; do
-  printf '#!/bin/sh\nexit 0\n' > "/usr/local/bin/$noop"
-  chmod 0755 "/usr/local/bin/$noop"
-done
-printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/omarchy-update-available
-chmod 0755 /usr/local/bin/omarchy-update-available
-
-# Short-circuit hardware-only Lua modules that shell out during Hyprland's 1.5s reload budget.
-printf -- '-- Skipped in browser virtio-gpu environment\n' > /usr/share/omarchy/default/hypr/nvidia.lua
-printf -- '-- Skipped in browser environment\n' > /usr/share/omarchy/default/hypr/dictation-backend.lua
-
-# Run Quickshell's Qt6 Quick on its Wayland SHM software renderer so it renders
-# crisp layers directly into Hyprland's hardware WebGL2 virgl compositor.
-# Keep Bar/Dock surfaces tight to their visible strips and skip the black
-# startup cover (no intro videos in browser mode) so nothing covers the desktop.
-cat > /usr/local/bin/quickshell <<'QS'
-#!/bin/sh
-exec env QT_QUICK_BACKEND=software QT_IMAGEIO_MAXALLOC=512 /usr/bin/quickshell "$@"
-QS
-chmod 0755 /usr/local/bin/quickshell
-
-sed -i 's/implicitHeight: root.vertical ? 0 : (screen ? screen.height : thickness)/implicitHeight: root.vertical ? 0 : thickness/' /usr/share/omarchy/shell/plugins/bar/Bar.qml || true
-sed -i 's/implicitWidth: root.vertical ? (screen ? screen.width : thickness) : 0/implicitWidth: root.vertical ? thickness : 0/' /usr/share/omarchy/shell/plugins/bar/Bar.qml || true
-sed -i 's/visible: root.startupPending/visible: false/' /usr/share/omarchy/shell/services/BackgroundIntro.qml || true
-sed -i 's/visible: !remapGuard.remapping$/visible: !remapGuard.remapping \&\& window.contentShown/' /usr/share/omarchy/shell/plugins/dock/DockWindow.qml || true
+# Apply shared browser-VM Hyprland, Quickshell, systemd, and shim optimizations
+OMARCHY_USER="$OMARCHY_USER" bash "$STAGE/tune-browser.sh"
 
 # Keep all Omarchy themes, but strip intro videos and keep only the first
 # background per theme (saves ~180+ MB and avoids video-intro delays).

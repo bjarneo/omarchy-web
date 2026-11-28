@@ -46,7 +46,7 @@ fi
 # 3. Stage package lists and guest install glue.
 rm -rf "$DIR/stage" && mkdir -p "$DIR/stage"
 cp /usr/share/omarchy/install/omarchy-base.packages /usr/share/omarchy/install/omarchy-aarch64.packages "$DIR/stage/"
-cp "$DIR"/guest/{setup.sh,skip.packages,seatd.service,omarchy-desktop,omarchy-desktop.service} "$DIR/stage/"
+cp "$DIR"/guest/{setup.sh,tune-browser.sh,skip.packages,seatd.service,omarchy-desktop,omarchy-desktop.service} "$DIR/stage/"
 
 # 4. Boot Arch under Node and install Omarchy 4.5 onto omarchy.img.
 node "$DIR/install.mjs"

@@ -97,7 +97,10 @@ createServer((req, res) => {
   res.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
   res.setHeader("Accept-Ranges", "bytes");
   res.setHeader("ETag", `"${st.size}-${st.mtimeMs}"`);
-  res.setHeader("Cache-Control", extname(file) === ".woff2" ? "public, max-age=31536000, immutable" : "no-cache");
+  const ext = extname(file);
+  res.setHeader("Cache-Control",
+    ext === ".woff2" ? "public, max-age=31536000, immutable"
+    : (PAGES_MODE && ext === ".bin" ? "public, max-age=600" : "no-cache"));
 
   const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
   if (m) {

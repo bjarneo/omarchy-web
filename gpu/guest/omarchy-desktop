@@ -10,27 +10,28 @@ U=omarchy
 UID_=$(id -u "$U")
 
 # Wait for seatd socket
-for _ in $(seq 1 50); do
+for _ in $(seq 1 100); do
   [ -S /run/seatd.sock ] && break
-  sleep 0.2
+  sleep 0.05
 done
 
-# Start the user's systemd instance & D-Bus session bus (needed by uwsm-app, pipewire, portals)
-systemctl start "user@${UID_}.service" 2>/dev/null || true
+# Start the user's systemd instance & D-Bus session bus (needed by PipeWire & session IPC)
+systemctl start --no-block "user@${UID_}.service" 2>/dev/null || true
 install -d -m 0700 -o "$U" -g "$U" "/run/user/$UID_"
 
-for _ in $(seq 1 30); do
+for _ in $(seq 1 80); do
   [ -S "/run/user/$UID_/bus" ] && break
-  sleep 0.2
+  sleep 0.05
 done
 
-# Pre-warm all Hyprland Lua config files & theme wallpaper into Linux page cache
+# Pre-warm all Hyprland Lua config files, shell.json & theme wallpaper into Linux page cache
 # BEFORE Hyprland starts its strict 1.5s Lua reload budget (prevents cold HTTP
 # Range latency from causing a Lua config timeout).
 cat \
   /usr/share/omarchy/default/hypr/*.lua \
   /usr/share/omarchy/default/hypr/*/*.lua \
   "/home/$U/.config/hypr/"*.lua \
+  "/home/$U/.config/omarchy/shell.json" \
   "/home/$U/.local/state/omarchy/current/theme/"*.lua \
   "/home/$U/.local/state/omarchy/toggles/hypr/"*.lua \
   "/home/$U/.local/state/omarchy/current/background" \
@@ -49,7 +50,7 @@ fi
 # Safety net: if a very slow connection still triggers a cold Lua config timeout,
 # reload once after the files are warm in page cache so all keybindings are active.
 (
-  sleep 10
+  sleep 20
   sig=$(ls "/run/user/$UID_/hypr" 2>/dev/null | head -n 1 || true)
   if [ -n "$sig" ]; then
     errs=$(runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$UID_" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
@@ -75,13 +76,15 @@ exec runuser -u "$U" -- env -i \
   XDG_SEAT=seat0 \
   LIBSEAT_BACKEND=seatd \
   AQ_NO_MODIFIERS=1 \
+  HYPRLAND_NO_RTWARNING=1 \
+  HYPRLAND_NO_CRASHREPORTER=1 \
   LANG=en_US.UTF-8 \
   TERM=xterm-256color \
   "${BUS_ENV[@]}" \
-  bash -lc '
+  bash -c '
     if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-      exec Hyprland
+      exec start-hyprland
     else
-      exec dbus-run-session Hyprland
+      exec dbus-run-session start-hyprland
     fi
   ' >>"$LOG" 2>&1

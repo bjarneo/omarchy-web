@@ -1,7 +1,9 @@
 [Unit]
 Description=Seat management daemon (VT-less for unkernel)
 ConditionPathExists=/dev/dri/card0
+DefaultDependencies=no
 After=systemd-udevd.service
+Before=omarchy-desktop.service
 
 [Service]
 Environment=SEATD_VTBOUND=0

@@ -585,10 +585,13 @@ html, body {
 
 .progress-fill {
   height: 100%;
-  width: 2%;
+  width: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width 260ms var(--ease-out);
+  transform-origin: left center;
+  transform: scaleX(0.02);
+  transition: transform 240ms var(--ease-out);
+  will-change: transform;
 }
 
 .boot-steps {
@@ -631,6 +634,7 @@ html, body {
   overflow: hidden;
   white-space: pre-wrap;
   word-break: break-all;
+  contain: strict;
 }
 
 /* ── Focus hint ───────────────────────────────────────────────────── */
@@ -807,6 +811,7 @@ kbd {
   word-break: break-word;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
+  contain: strict;
 }
 
 .console-input-row {
