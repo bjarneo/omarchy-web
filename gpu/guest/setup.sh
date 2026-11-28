@@ -120,13 +120,24 @@ EOF
   fi
 '
 
-# Lightweight magick shim so Background.qml's sizeProbe exits cleanly and
-# decodes wallpapers at screen size without needing full ImageMagick.
+# Lightweight shims in /usr/local/bin (ahead of /usr/share/omarchy/bin in PATH)
+# so background hardware/cloud pollers don't burn 4 cores of emulated CPU at boot.
 cat > /usr/local/bin/magick <<'MAGICK'
 #!/bin/sh
-echo "0 0"
+echo "1280 720"
 MAGICK
 chmod 0755 /usr/local/bin/magick
+
+for noop in omarchy-agent-usage-update omarchy-powerprofiles-init; do
+  printf '#!/bin/sh\nexit 0\n' > "/usr/local/bin/$noop"
+  chmod 0755 "/usr/local/bin/$noop"
+done
+printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/omarchy-update-available
+chmod 0755 /usr/local/bin/omarchy-update-available
+
+# Short-circuit hardware-only Lua modules that shell out during Hyprland's 1.5s reload budget.
+printf -- '-- Skipped in browser virtio-gpu environment\n' > /usr/share/omarchy/default/hypr/nvidia.lua
+printf -- '-- Skipped in browser environment\n' > /usr/share/omarchy/default/hypr/dictation-backend.lua
 
 # Run Quickshell's Qt6 Quick on its Wayland SHM software renderer so it renders
 # crisp layers directly into Hyprland's hardware WebGL2 virgl compositor.
@@ -134,7 +145,7 @@ chmod 0755 /usr/local/bin/magick
 # startup cover (no intro videos in browser mode) so nothing covers the desktop.
 cat > /usr/local/bin/quickshell <<'QS'
 #!/bin/sh
-exec env QT_QUICK_BACKEND=software /usr/bin/quickshell "$@"
+exec env QT_QUICK_BACKEND=software QT_IMAGEIO_MAXALLOC=512 /usr/bin/quickshell "$@"
 QS
 chmod 0755 /usr/local/bin/quickshell
 

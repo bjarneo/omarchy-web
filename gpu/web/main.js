@@ -1,6 +1,6 @@
 // Omarchy 4.5 in a browser tab — works on both GitHub Pages (chunked zstd EROFS
-// via sw.js + COOP/COEP) and local serve.mjs (arch.ext4 + omarchy.img).
-import { checkSupport, createAudioOut, createKernel, domCodeToLinux } from "./unkernel/web.mjs";
+// via sw.js + COOP/COEP, with direct-chunk fallback if SW is bypassed) and local serve.mjs.
+import { BaseDisk, checkSupport, createAudioOut, createKernel, domCodeToLinux } from "./unkernel/web.mjs";
 
 const W = 1280;
 const H = 720;
@@ -69,6 +69,8 @@ let bootProgressPct = 0;
 let downloadedBytes = 0;
 let estimatedBootBytes = 140 * 1024 * 1024;
 let imageSource = null; // { kind: "erofs", totalSize, estBootBytes } | { kind: "local", totalSize, estBootBytes }
+let firstGpuFrameAt = 0;
+let lastRevealProbeAt = 0;
 
 let armed = false;
 let disarmTimer = 0;
@@ -171,10 +173,23 @@ async function ensureServiceWorker() {
   try {
     const reg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
     await navigator.serviceWorker.ready;
-    // On GitHub Pages (without native COOP/COEP headers), reload once after SW activates
-    // so SharedArrayBuffer & 4-vCPU SMP workers become available.
-    if (!crossOriginIsolated && reg.active && !sessionStorage.getItem("omarchy-coi-reloaded")) {
-      sessionStorage.setItem("omarchy-coi-reloaded", "1");
+    // Wait briefly for clients.claim() to attach the SW controller on first visit.
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 1200);
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          clearTimeout(t);
+          resolve();
+        }, { once: true });
+      });
+    }
+    // Reload once if we still lack COOP/COEP or SW control (e.g. first visit or
+    // after Ctrl+Shift+R hard refresh). Use a 10s timestamp guard so a future
+    // manual hard refresh can recover without looping.
+    const needsReload = !crossOriginIsolated || !navigator.serviceWorker.controller;
+    const lastReload = Number(sessionStorage.getItem("omarchy-sw-reload-at") || 0);
+    if (needsReload && reg.active && Date.now() - lastReload > 10000) {
+      sessionStorage.setItem("omarchy-sw-reload-at", String(Date.now()));
       location.reload();
       return true;
     }
@@ -182,6 +197,90 @@ async function ensureServiceWorker() {
     console.warn("[sw] registration skipped:", e);
   }
   return false;
+}
+
+// Direct chunked DiskBase fallback (zero Service Worker dependency — guarantees
+// omarchy.erofs never 404s even if SW is disabled, blocked, or hard-refreshed).
+function makeDirectChunkedDisk(manifest) {
+  const { totalSize, chunkSize, chunks, etag } = manifest;
+  const base = new URL("./distros/", location.href);
+  const blockCache = new Map();
+  const CACHE_BLK = 256 * 1024;
+  const MAX_BLOCKS = 256; // 64 MiB LRU cache
+
+  async function fetchRange(start, end) {
+    const first = Math.floor(start / chunkSize);
+    const last = Math.floor(end / chunkSize);
+    const out = new Uint8Array(end - start + 1);
+    let pos = 0;
+    for (let idx = first; idx <= last; idx++) {
+      const cStart = idx * chunkSize;
+      const relStart = idx === first ? start - cStart : 0;
+      const relEnd = idx === last ? end - cStart : chunkSize - 1;
+      const url = new URL(chunks[idx], base).href;
+      let buf;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const res = await fetch(url, { headers: { Range: `bytes=${relStart}-${relEnd}` } });
+          if (res.status === 206) {
+            buf = new Uint8Array(await res.arrayBuffer());
+            break;
+          }
+          if (res.ok) {
+            buf = new Uint8Array(await res.arrayBuffer()).subarray(relStart, relEnd + 1);
+            break;
+          }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+      if (!buf) throw new Error(`Failed to fetch chunk ${chunks[idx]}`);
+      out.set(buf, pos);
+      pos += buf.byteLength;
+      downloadedBytes += buf.byteLength;
+      if (vm && !shown) {
+        const frac = Math.min(1, downloadedBytes / estimatedBootBytes);
+        setProgress(Math.max(bootProgressPct, 22 + Math.round(frac * 38)));
+      }
+    }
+    return out;
+  }
+
+  async function getBlock(bi) {
+    let p = blockCache.get(bi);
+    if (p) {
+      blockCache.delete(bi);
+      blockCache.set(bi, p);
+      return p;
+    }
+    const start = bi * CACHE_BLK;
+    const end = Math.min(totalSize - 1, start + CACHE_BLK - 1);
+    p = fetchRange(start, end);
+    blockCache.set(bi, p);
+    if (blockCache.size > MAX_BLOCKS) {
+      blockCache.delete(blockCache.keys().next().value);
+    }
+    return p;
+  }
+
+  const diskBase = {
+    size: totalSize,
+    identity: `chunked-erofs ${etag || totalSize}`,
+    async read(off, len) {
+      const out = new Uint8Array(len);
+      let pos = 0;
+      while (pos < len) {
+        const cur = off + pos;
+        const bi = Math.floor(cur / CACHE_BLK);
+        const inBlk = cur - bi * CACHE_BLK;
+        const take = Math.min(len - pos, CACHE_BLK - inBlk);
+        const blk = await getBlock(bi);
+        out.set(blk.subarray(inBlk, inBlk + take), pos);
+        pos += take;
+      }
+      return out;
+    },
+  };
+  return new BaseDisk(diskBase);
 }
 
 // ── Two-click confirmation helpers ─────────────────────────────────
@@ -244,7 +343,7 @@ async function runPreflight() {
       const m = await mRes.json();
       if (m && m.totalSize > 0) {
         estimatedBootBytes = m.estimatedBootBytes || Math.min(m.totalSize, 160 * 1024 * 1024);
-        imageSource = { kind: "erofs", totalSize: m.totalSize, estBootBytes: estimatedBootBytes };
+        imageSource = { kind: "erofs", totalSize: m.totalSize, estBootBytes: estimatedBootBytes, manifest: m };
         disksReady = true;
         pfDisk.dataset.ok = "true";
         pfDisk.textContent = "Omarchy 4.5 EROFS";
@@ -293,6 +392,22 @@ async function runPreflight() {
   bootBtn.disabled = !browserReady || !disksReady;
 }
 
+// Check whether the desktop has actually painted (wallpaper or windows),
+// not just Hyprland's initial empty black screen before Quickshell finishes.
+function hasDesktopPixels() {
+  try {
+    const pts = [[300, 200], [640, 360], [980, 220], [420, 520], [900, 520]];
+    let sum = 0;
+    for (const [x, y] of pts) {
+      const d = ctx.getImageData(x, y, 1, 1).data;
+      sum += d[0] + d[1] + d[2];
+    }
+    return sum > 180;
+  } catch {
+    return true;
+  }
+}
+
 // ── Frame loop ─────────────────────────────────────────────────────
 function markDisplayLive(mode) {
   if (shown) return;
@@ -306,7 +421,28 @@ function markDisplayLive(mode) {
   btnStop.hidden = false;
   btnAudio.hidden = false;
   focusHint.hidden = document.activeElement === canvas;
-  log(`first display frame (${mode}) after ${((performance.now() - bootStartedAt) / 1000).toFixed(1)}s`);
+  log(`desktop live (${mode}) after ${((performance.now() - bootStartedAt) / 1000).toFixed(1)}s`);
+}
+
+function maybeRevealDesktop(mode, now) {
+  if (shown) return;
+  if (!firstGpuFrameAt) {
+    firstGpuFrameAt = now;
+    renderMode = mode;
+    telGpu.textContent = mode;
+    setStep("desktop");
+    setProgress(95, "Starting Quickshell bar & Tokyo Night desktop…");
+    log(`first GPU frame (${mode}) after ${((now - bootStartedAt) / 1000).toFixed(1)}s — waiting for desktop shell`);
+  }
+  if (now - lastRevealProbeAt >= 400) {
+    lastRevealProbeAt = now;
+    const waitedMs = now - firstGpuFrameAt;
+    if (hasDesktopPixels() || waitedMs > 75000) {
+      markDisplayLive(mode);
+    } else if (waitedMs > 5000 && bootProgressPct < 99) {
+      setProgress(Math.min(99, 95 + Math.floor(waitedMs / 8000)));
+    }
+  }
 }
 
 function drawLoop(now) {
@@ -314,7 +450,7 @@ function drawLoop(now) {
   const g = vm.gl?.gpu?.drawFrame(ctx);
   if (g === true) {
     frameCount++;
-    markDisplayLive("virtio-gpu 3D (virgl)");
+    maybeRevealDesktop("virtio-gpu 3D (virgl)", now);
   } else if (g === null) {
     const f = vm.frame?.();
     if (f && f.width > 0 && f.height > 0) {
@@ -325,8 +461,11 @@ function drawLoop(now) {
       }
       ctx.putImageData(new ImageData(f.data, f.width, f.height), 0, 0);
       frameCount++;
-      markDisplayLive("framebuffer 2D");
+      maybeRevealDesktop("framebuffer 2D", now);
     }
+  } else if (firstGpuFrameAt && !shown) {
+    // Re-check periodically even while waiting for next damage frame
+    maybeRevealDesktop(renderMode, now);
   }
   if (now - lastFpsAt >= 1000) {
     if (shown) telGpu.textContent = `${renderMode} · ${frameCount} fps`;
@@ -377,6 +516,8 @@ async function boot() {
   launcherEl.hidden = true;
   bootOverlay.hidden = false;
   shown = false;
+  firstGpuFrameAt = 0;
+  lastRevealProbeAt = 0;
   bootProgressPct = 0;
   downloadedBytes = 0;
   bootStartedAt = performance.now();
@@ -402,18 +543,43 @@ async function boot() {
     });
 
     const isErofs = imageSource?.kind === "erofs";
-    const distroUrl = new URL(isErofs ? "./distros/omarchy.erofs" : "./distros/arch.ext4", location.href).href;
+    let useWorker = worker;
+    let distroOpt;
+
+    if (isErofs) {
+      const erofsUrl = new URL("./distros/omarchy.erofs", location.href).href;
+      // Probe whether sw.js is actively intercepting virtual distros/omarchy.erofs.
+      // If not (e.g. hard refresh or SW disabled), fall back seamlessly to direct
+      // chunked HTTP reads so distros/omarchy.erofs can never 404.
+      let swServesErofs = false;
+      try {
+        const probe = await fetch(erofsUrl, { method: "HEAD", signal: bootAbort.signal });
+        swServesErofs = probe.ok || probe.status === 206;
+      } catch {}
+
+      if (swServesErofs) {
+        distroOpt = erofsUrl;
+      } else {
+        log("[host] service worker not intercepting virtual EROFS — using direct chunked reader");
+        useWorker = false;
+        distroOpt = makeDirectChunkedDisk(imageSource.manifest);
+      }
+    } else {
+      distroOpt = new URL("./distros/arch.ext4", location.href).href;
+    }
+
+    const effectiveCpus = useWorker ? cpus : 1;
     const disks = isErofs
       ? [{ kind: "data", template: "bundled", name: "omarchy-erofs-data" }]
       : [{ kind: "http", url: new URL("./disk/omarchy.img", location.href).href, persist: "omarchy-web-v2" }];
 
     let lastKernelLoaded = 0;
     const instance = await createKernel({
-      worker,
-      cpus,
+      worker: useWorker,
+      cpus: effectiveCpus,
       memoryMiB,
       signal: bootAbort.signal,
-      distro: distroUrl,
+      distro: distroOpt,
       disks,
       display: { width: W, height: H, dpi: 96 },
       sound: audio,
@@ -430,7 +596,7 @@ async function boot() {
         } else if (p.stage === "compile") {
           setProgress(22, "Compiling Linux 7.3.4 Wasm kernel…");
         } else if (p.stage === "memory") {
-          setProgress(28, `Allocated ${p.mib} MiB guest memory (${cpus} vCPU)…`);
+          setProgress(28, `Allocated ${p.mib} MiB guest memory (${effectiveCpus} vCPU)…`);
         } else if (p.stage === "start") {
           setStep("rootfs");
           setProgress(35, "Kernel started — mounting Arch Linux ARM…");
@@ -489,6 +655,8 @@ function cleanupVm() {
   vm = null;
   window.vm = null;
   shown = false;
+  firstGpuFrameAt = 0;
+  lastRevealProbeAt = 0;
   focusHint.hidden = true;
   btnStop.hidden = true;
   btnShot.hidden = true;

@@ -1,11 +1,10 @@
 // Service Worker for Omarchy in a Tab (GitHub Pages + local compatible):
 // 1. Injects COOP/COEP/CORP headers so SharedArrayBuffer & 4-vCPU SMP work on GitHub Pages.
 // 2. Serves virtual ./distros/omarchy.erofs (including HTTP Range requests) by stitching
-//    <=45 MB static chunks listed in ./distros/omarchy.manifest.json.
+//    <=45 MiB static chunks listed in ./distros/omarchy.manifest.json, with automatic retries.
 // 3. Reports downloaded bytes to open clients for the live boot progress bar.
 
 const MANIFEST_REL = "distros/omarchy.manifest.json";
-const VIRTUAL_DISK_REL = "distros/omarchy.erofs";
 let manifestCache = null;
 
 self.addEventListener("install", () => {
@@ -48,6 +47,25 @@ async function loadManifest() {
     return json;
   }
   return null;
+}
+
+async function fetchChunkWithRetry(chunkUrl, relStart, relEnd, signal) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(chunkUrl, {
+        headers: { Range: `bytes=${relStart}-${relEnd}` },
+        signal,
+      });
+      if (res.ok || res.status === 206) return res;
+      lastErr = new Error(`Chunk ${chunkUrl} HTTP ${res.status}`);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+  }
+  throw lastErr;
 }
 
 async function serveChunkedDisk(request, manifest) {
@@ -103,14 +121,7 @@ async function serveChunkedDisk(request, manifest) {
           const relStart = idx === firstChunk ? start - chunkStartByte : 0;
           const relEnd = idx === lastChunk ? end - chunkStartByte : chunkSize - 1;
           const chunkUrl = new URL(chunks[idx], base).href;
-          const res = await fetch(chunkUrl, {
-            headers: { Range: `bytes=${relStart}-${relEnd}` },
-            signal: request.signal,
-          });
-          if (!res.ok && res.status !== 206) {
-            throw new Error(`Chunk ${chunks[idx]} failed: HTTP ${res.status}`);
-          }
-          // If server returned full chunk (200) instead of 206, slice the needed bytes
+          const res = await fetchChunkWithRetry(chunkUrl, relStart, relEnd, request.signal);
           if (res.status === 200) {
             const full = new Uint8Array(await res.arrayBuffer());
             const slice = full.subarray(relStart, relEnd + 1);
@@ -146,9 +157,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  const virtualDiskUrl = new URL(VIRTUAL_DISK_REL, self.registration.scope).pathname;
-
-  if (url.pathname === virtualDiskUrl && (req.method === "GET" || req.method === "HEAD")) {
+  if (url.pathname.endsWith("/distros/omarchy.erofs") && (req.method === "GET" || req.method === "HEAD")) {
     event.respondWith((async () => {
       const manifest = await loadManifest().catch(() => null);
       if (manifest) return serveChunkedDisk(req, manifest);
@@ -158,7 +167,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Track streamed disk bytes in local dev mode too (arch.ext4 / omarchy.img)
   if ((url.pathname.endsWith(".ext4") || url.pathname.endsWith(".img") || url.pathname.endsWith(".wasm")) && req.method === "GET") {
     event.respondWith((async () => {
       const res = await fetch(req);
@@ -169,9 +177,5 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  event.respondWith(
-    fetch(req).then(withIsolationHeaders).catch((err) => {
-      throw err;
-    })
-  );
+  event.respondWith(fetch(req).then(withIsolationHeaders));
 });

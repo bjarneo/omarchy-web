@@ -24,6 +24,18 @@ for _ in $(seq 1 30); do
   sleep 0.2
 done
 
+# Pre-warm all Hyprland Lua config files & theme wallpaper into Linux page cache
+# BEFORE Hyprland starts its strict 1.5s Lua reload budget (prevents cold HTTP
+# Range latency from causing a Lua config timeout).
+cat \
+  /usr/share/omarchy/default/hypr/*.lua \
+  /usr/share/omarchy/default/hypr/*/*.lua \
+  "/home/$U/.config/hypr/"*.lua \
+  "/home/$U/.local/state/omarchy/current/theme/"*.lua \
+  "/home/$U/.local/state/omarchy/toggles/hypr/"*.lua \
+  "/home/$U/.local/state/omarchy/current/background" \
+  >/dev/null 2>&1 || true
+
 # Keep log in /var/log (not sticky /tmp, where fs.protected_regular blocks root writing to user-owned files)
 LOG="/var/log/omarchy-desktop.log"
 : > "$LOG"
@@ -34,12 +46,27 @@ if [ -S "/run/user/$UID_/bus" ]; then
   BUS_ENV=(DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_/bus")
 fi
 
+# Safety net: if a very slow connection still triggers a cold Lua config timeout,
+# reload once after the files are warm in page cache so all keybindings are active.
+(
+  sleep 10
+  sig=$(ls "/run/user/$UID_/hypr" 2>/dev/null | head -n 1 || true)
+  if [ -n "$sig" ]; then
+    errs=$(runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$UID_" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
+      hyprctl configerrors 2>/dev/null || true)
+    if [ -n "$errs" ]; then
+      runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$UID_" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
+        hyprctl reload >/dev/null 2>&1 || true
+    fi
+  fi
+) >/dev/null 2>&1 &
+
 exec runuser -u "$U" -- env -i \
   HOME="/home/$U" \
   USER="$U" \
   LOGNAME="$U" \
   SHELL=/bin/bash \
-  PATH="/usr/share/omarchy/bin:/usr/local/bin:/usr/bin" \
+  PATH="/usr/local/bin:/usr/share/omarchy/bin:/usr/bin" \
   OMARCHY_PATH="/usr/share/omarchy" \
   XDG_RUNTIME_DIR="/run/user/$UID_" \
   XDG_SESSION_TYPE=wayland \
