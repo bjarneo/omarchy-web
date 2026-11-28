@@ -7,7 +7,7 @@
 set -euo pipefail
 DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ALARM=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
-mkdir -p "$DIR/cache" "$DIR/web/distros"
+mkdir -p "$DIR/cache"
 
 # 1. Build arch.ext4 with unkernel distro metadata + kwtty.service + hvc0 autologin.
 if [[ ! -f $DIR/arch.ext4 || ${REBUILD_BASE:-0} == 1 ]]; then
@@ -34,7 +34,6 @@ if [[ ! -f $DIR/arch.ext4 || ${REBUILD_BASE:-0} == 1 ]]; then
   "
   rm -rf "$DIR/cache/root"
 fi
-ln -sf "../../arch.ext4" "$DIR/web/distros/arch.ext4"
 
 # 2. Create a fresh 8 GiB sparse ext4 data disk (label kwdata) unless reusing one.
 if [[ ! -f $DIR/omarchy.img || ${REBUILD_DATA:-0} == 1 ]]; then

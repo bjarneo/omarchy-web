@@ -1,0 +1,16 @@
+---
+---
+<aside class="console-drawer fixed left-5 right-5 bottom-[46px] h-[min(300px,42dvh)] flex flex-col rounded-[9px] border border-[rgba(169,177,214,0.25)] bg-[rgba(12,13,20,0.97)] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.8)] z-20 overflow-hidden" id="console-drawer" hidden aria-label="Serial console">
+  <div class="flex items-center justify-between py-2 px-3.5 border-b border-[rgba(169,177,214,0.14)] bg-surface">
+    <span class="font-mono text-[11.5px] text-fg-muted">hvc0 serial console &amp; host diagnostics</span>
+    <div class="flex gap-1.5">
+      <button class="h-6 px-[9px] border border-[rgba(169,177,214,0.14)] rounded-[5px] bg-transparent text-fg-muted text-[11.5px] cursor-pointer hover:text-fg hover:border-[rgba(169,177,214,0.25)]" id="btn-console-clear" type="button">Clear</button>
+      <button class="h-6 px-[9px] border border-[rgba(169,177,214,0.14)] rounded-[5px] bg-transparent text-fg-muted text-[11.5px] cursor-pointer hover:text-fg hover:border-[rgba(169,177,214,0.25)]" id="btn-console-close" type="button">Close</button>
+    </div>
+  </div>
+  <pre class="console-output m-0 flex-1 py-2.5 px-3.5 overflow-auto font-mono text-[11.5px] leading-normal text-[#b7c0e3] whitespace-pre-wrap break-words" id="console-output"></pre>
+  <form class="flex items-center gap-2 py-1.5 px-3.5 border-t border-[rgba(169,177,214,0.14)] bg-terminal" id="console-form">
+    <span class="font-mono text-xs text-accent" aria-hidden="true">#</span>
+    <input class="flex-1 border-0 bg-transparent text-fg font-mono text-xs outline-none placeholder:text-fg-dim" id="console-input" type="text" placeholder="Send command to hvc0 serial console…" autocomplete="off" spellcheck="false" />
+  </form>
+</aside>

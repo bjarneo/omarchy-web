@@ -13,11 +13,13 @@ gpu/web/distros/omarchy.manifest.json
 gpu/web/distros/chunks/
 
 # Root tabc runtime caches & binaries
-cache/
-tabc-linux-amd64/
-home/
-share/
+/cache/
+/tabc-linux-amd64/
+/home/
+/share/
 
-# GitHub Pages build output (deployed via GitHub Actions or gh-pages)
-pages/
-node_modules/
+# GitHub Pages & Astro build output
+/dist/
+/.astro/
+/pages/
+/node_modules/

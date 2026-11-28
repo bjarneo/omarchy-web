@@ -1,0 +1,21 @@
+{
+  "name": "omarchy-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Boot real Omarchy 4.5 (Arch Linux ARM, Hyprland, Quickshell) natively inside a browser tab via WebAssembly Linux and WebGL2 virtio-gpu.",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1 --port 8640",
+    "build": "astro build",
+    "preview": "astro preview --host 127.0.0.1 --port 8641",
+    "serve": "node gpu/serve.mjs",
+    "serve:pages": "PAGES=1 node gpu/serve.mjs",
+    "pack": "node gpu/pack-pages.mjs",
+    "deploy": "./gpu/deploy-pages.sh"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "astro": "^5.7.0",
+    "tailwindcss": "^4.1.0"
+  }
+}

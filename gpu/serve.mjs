@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const DIR = fileURLToPath(new URL(".", import.meta.url));
 const PAGES_MODE = process.env.PAGES === "1" || process.argv.includes("--pages");
-const PAGES_DIR = join(DIR, "..", "pages");
+const ROOT_DIR = join(DIR, "..");
+const PAGES_DIR = join(ROOT_DIR, "pages");
+const DIST_DIR = join(ROOT_DIR, "dist");
 const PORT = Number(process.env.PORT ?? (PAGES_MODE ? 8641 : 8640));
 const HOST = process.env.HOST ?? "127.0.0.1";
 const ROUTES = PAGES_MODE
@@ -17,7 +19,8 @@ const ROUTES = PAGES_MODE
   : [
       ["/unkernel/", join(DIR, "pkg/package/dist/")],
       ["/disk/", DIR],
-      ["/", join(DIR, "web/")],
+      ["/distros/", DIR],
+      ["/", DIST_DIR],
     ];
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -40,6 +43,7 @@ function resolve(path) {
     const rel = normalize(path.slice(prefix.length) || "index.html");
     if (rel.startsWith("..")) return null;
     if (!PAGES_MODE && prefix === "/disk/" && rel !== "omarchy.img") return null;
+    if (!PAGES_MODE && prefix === "/distros/" && rel !== "arch.ext4") return null;
     return join(root, rel);
   }
   return null;

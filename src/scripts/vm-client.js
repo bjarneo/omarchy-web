@@ -1,6 +1,7 @@
 // Omarchy 4.5 in a browser tab — works on both GitHub Pages (chunked zstd EROFS
 // via sw.js + COOP/COEP, with direct-chunk fallback if SW is bypassed) and local serve.mjs.
-import { BaseDisk, checkSupport, createAudioOut, createKernel, domCodeToLinux } from "./unkernel/web.mjs";
+const unkernelUrl = new URL("./unkernel/web.mjs", location.href).href;
+const { BaseDisk, checkSupport, createAudioOut, createKernel, domCodeToLinux } = await import(/* @vite-ignore */ unkernelUrl);
 
 const W = 1280;
 const H = 720;

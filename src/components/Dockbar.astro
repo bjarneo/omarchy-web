@@ -1,0 +1,48 @@
+---
+const dockBtn =
+  "dock-action inline-flex items-center gap-[5px] h-6 px-[7px] rounded-[5px] border border-[rgba(169,177,214,0.14)] bg-surface text-fg-muted text-[11.5px] cursor-pointer transition-[border-color,color,background-color] duration-150 hover:border-[rgba(169,177,214,0.25)] hover:text-fg hover:bg-surface-raised";
+const dockWs =
+  "inline-flex items-center h-6 px-1.5 rounded-[5px] border border-[rgba(169,177,214,0.14)] bg-surface text-fg-muted font-mono text-[11px] cursor-pointer transition-[border-color,color,background-color] duration-150 hover:border-[rgba(169,177,214,0.25)] hover:text-fg hover:bg-surface-raised";
+---
+
+<footer class="flex items-center justify-between gap-4 px-5 max-[900px]:px-3.5 h-[38px] border-t border-[rgba(169,177,214,0.14)] bg-[rgba(11,12,18,0.92)] text-xs text-fg-dim">
+  <div class="shortcuts flex items-center gap-2 overflow-hidden whitespace-nowrap" aria-label="Guest shortcuts">
+    <button class={dockBtn} id="btn-super-sticky" type="button" aria-pressed="false" data-held="false" title="Click for one-shot Super on next key, or hold Alt / Right Alt (or physical Super in Fullscreen)">
+      <kbd>Super</kbd> <span>Next key</span>
+    </button>
+    <button class={dockBtn} data-chord="125,28" type="button" title="Send Super+Return (Terminal)">
+      <kbd>Return</kbd> <span>Terminal</span>
+    </button>
+    <button class={dockBtn} data-chord="125,57" type="button" title="Send Super+Space (Omarchy Menu)">
+      <kbd>Space</kbd> <span>Menu</span>
+    </button>
+    <button class={dockBtn} data-chord="125,17" type="button" title="Send Super+W (Close Window)">
+      <kbd>W</kbd> <span>Close</span>
+    </button>
+    <span class="inline-flex items-center gap-[3px]" aria-label="Workspaces">
+      <button class={dockWs} data-chord="125,2" type="button" title="Workspace 1 (Super+1)">1</button>
+      <button class={dockWs} data-chord="125,3" type="button" title="Workspace 2 (Super+2)">2</button>
+      <button class={dockWs} data-chord="125,4" type="button" title="Workspace 3 (Super+3)">3</button>
+      <button class={dockWs} data-chord="125,5" type="button" title="Workspace 4 (Super+4)">4</button>
+    </span>
+    <label class="inline-flex items-center gap-[5px] ml-1 text-[11.5px] text-fg-dim" title="Choose which host key acts as Guest Super in windowed mode (Fullscreen captures physical Super directly)">
+      <span>Super:</span>
+      <select id="cfg-super-key" class="select-chevron appearance-none h-6 pl-[7px] pr-[18px] rounded-[5px] border border-[rgba(169,177,214,0.14)] bg-surface text-fg-muted font-mono text-[11px] cursor-pointer hover:border-[rgba(169,177,214,0.25)] hover:text-fg">
+        <option value="alt" selected class="bg-surface text-fg">Alt / Right Alt</option>
+        <option value="ralt" class="bg-surface text-fg">Right Alt only</option>
+        <option value="native" class="bg-surface text-fg">Physical Super</option>
+      </select>
+    </label>
+    <span class="host-note inline-flex items-center gap-[5px] ml-1.5 text-fg-dim text-[11.5px]" id="super-hint">
+      Fullscreen captures real <kbd>Super</kbd>
+    </span>
+  </div>
+
+  <div class="flex items-center gap-2 font-mono text-[11px] tabular-nums text-fg-dim whitespace-nowrap" id="telemetry">
+    <span id="tel-gpu">virtio-gpu 3D</span>
+    <span class="opacity-45" aria-hidden="true">·</span>
+    <span id="tel-res">1280×720</span>
+    <span class="opacity-45" aria-hidden="true">·</span>
+    <span id="tel-uptime">standby</span>
+  </div>
+</footer>

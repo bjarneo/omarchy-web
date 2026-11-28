@@ -1,0 +1,81 @@
+---
+---
+<section class="launcher absolute inset-0 flex items-center justify-center px-12 py-9 max-[900px]:px-5 max-[900px]:py-6 transition-[opacity,transform] duration-300" id="launcher" aria-label="Boot Omarchy">
+  <div class="launcher-backdrop absolute inset-0 opacity-72 pointer-events-none" aria-hidden="true"></div>
+  <div class="relative z-1 max-w-[580px] w-full text-center flex flex-col items-center">
+    <img src="./assets/logo-light.svg" alt="" class="block h-[34px] w-auto mb-5 opacity-96" width="170" height="40" aria-hidden="true" />
+    <h1 class="m-0 mb-2.5 text-[clamp(1.9rem,3.6vw,2.75rem)] font-bold tracking-[-0.035em] leading-[1.08] text-fg text-balance">
+      Boot Omarchy in this tab.
+    </h1>
+    <p class="m-0 mb-[18px] max-w-[46ch] text-[14.5px] leading-[1.55] text-fg-muted text-pretty">
+      Real Arch Linux ARM, Hyprland, and Quickshell running locally on a WebAssembly Linux 7 kernel and WebGL2 virtio-gpu.
+    </p>
+
+    <div class="inline-flex items-center gap-2 mb-[22px] py-[7px] px-3.5 rounded-[7px] border border-[rgba(169,177,214,0.25)] bg-[rgba(18,20,30,0.84)] font-mono text-xs text-fg tabular-nums" id="download-notice">
+      <svg class="w-3.5 h-3.5 text-accent flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="7 10 12 15 17 10"/>
+        <line x1="12" y1="15" x2="12" y2="3"/>
+      </svg>
+      <span id="download-notice-text">Checking download size…</span>
+    </div>
+
+    <div class="flex flex-col items-center gap-2.5 w-full">
+      <div class="inline-flex items-center gap-2.5">
+        <button
+          class="boot-btn inline-flex items-center justify-center gap-2.5 h-[46px] px-[26px] rounded-[8px] border border-[rgba(169,198,255,0.4)] bg-accent text-accent-ink text-[15px] font-bold tracking-[-0.01em] cursor-pointer transition-[transform,background-color,border-color,box-shadow] duration-150 hover:not-disabled:bg-accent-hover hover:not-disabled:-translate-y-px active:not-disabled:translate-y-0 disabled:opacity-45 disabled:cursor-not-allowed disabled:shadow-none"
+          id="btn-boot"
+          type="button"
+          data-armed="false"
+        >
+          <svg class="w-[17px] h-[17px] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+            <line x1="12" y1="2" x2="12" y2="12"/>
+          </svg>
+          <span id="btn-boot-label">Boot Omarchy</span>
+        </button>
+        <button
+          class="disarm-btn h-[46px] px-4 rounded-[8px] border border-[rgba(169,177,214,0.25)] bg-[rgba(18,20,30,0.85)] text-fg-muted text-[13.5px] font-medium cursor-pointer transition-[color,border-color,background-color] duration-150 hover:text-fg hover:bg-surface-raised"
+          id="btn-disarm"
+          type="button"
+          hidden
+        >
+          Cancel
+        </button>
+      </div>
+
+      <p class="m-0 mb-1 text-xs text-fg-dim" id="arm-hint">
+        Requires two clicks to prevent accidental downloads.
+      </p>
+
+      <div class="inline-flex items-center gap-3 py-[5px] px-3.5 rounded-[7px] border border-[rgba(169,177,214,0.14)] bg-[rgba(18,20,30,0.82)] text-xs text-fg-muted" aria-label="Machine configuration">
+        <label class="inline-flex items-center gap-[7px]">
+          <span>CPUs</span>
+          <select id="cfg-cpus" class="select-chevron appearance-none border-0 bg-transparent text-fg font-mono text-xs font-medium cursor-pointer py-0.5 pr-[18px] pl-[5px] rounded-[4px] hover:bg-[rgba(169,177,214,0.08)]">
+            <option value="2" class="bg-surface text-fg">2 vCPU</option>
+            <option value="4" selected class="bg-surface text-fg">4 vCPU</option>
+            <option value="6" class="bg-surface text-fg">6 vCPU</option>
+          </select>
+        </label>
+        <span class="w-px h-3.5 bg-[rgba(169,177,214,0.14)]" aria-hidden="true"></span>
+        <label class="inline-flex items-center gap-[7px]">
+          <span>Memory</span>
+          <select id="cfg-mem" class="select-chevron appearance-none border-0 bg-transparent text-fg font-mono text-xs font-medium cursor-pointer py-0.5 pr-[18px] pl-[5px] rounded-[4px] hover:bg-[rgba(169,177,214,0.08)]">
+            <option value="2048" class="bg-surface text-fg">2 GiB</option>
+            <option value="3072" selected class="bg-surface text-fg">3 GiB</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap justify-center gap-[18px] mt-5 font-mono text-[11.5px] text-fg-dim" id="preflight" role="status">
+      <span class="preflight-item inline-flex items-center gap-1.5" id="pf-jspi">JSPI</span>
+      <span class="preflight-item inline-flex items-center gap-1.5" id="pf-coi">SMP Workers</span>
+      <span class="preflight-item inline-flex items-center gap-1.5" id="pf-gl">WebGL2 virgl</span>
+      <span class="preflight-item inline-flex items-center gap-1.5" id="pf-disk">Disk image</span>
+    </div>
+
+    <p class="launcher-status mt-3 mb-0 text-[12.5px] text-fg-muted" id="launcher-status" hidden role="status"></p>
+    <p class="launcher-error mt-3.5 mb-0 py-2.5 px-3.5 rounded-[7px] border border-[rgba(247,118,142,0.35)] bg-[rgba(247,118,142,0.09)] text-[#ffc2ce] text-[13px] max-w-[52ch]" id="launcher-error" hidden role="alert"></p>
+  </div>
+</section>

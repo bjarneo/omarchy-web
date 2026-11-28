@@ -1,0 +1,135 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import Topbar from "../components/Topbar.astro";
+
+const chromeBtn =
+  "chrome-btn inline-flex items-center gap-1.5 h-[30px] px-[11px] rounded-[6px] border border-[rgba(169,177,214,0.14)] bg-surface text-fg-muted text-[12.5px] font-medium no-underline cursor-pointer transition-[border-color,color,background-color] duration-150 hover:border-[rgba(169,177,214,0.25)] hover:text-fg hover:bg-surface-raised";
+
+const inlineCode =
+  "font-mono text-[0.88em] px-[5px] py-px rounded-[4px] bg-surface-raised text-fg border border-[rgba(169,177,214,0.14)]";
+---
+
+<BaseLayout title="How Omarchy in a Tab Was Made" bodyClass="min-h-dvh overflow-auto">
+  <div class="min-h-dvh flex flex-col bg-bg text-fg">
+    <Topbar statusLabel="Architecture Guide" accentDot={true} showGuideLink={false}>
+      <a class={chromeBtn} href="./">
+        <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6"/>
+        </svg>
+        <span>Back to Launcher</span>
+      </a>
+    </Topbar>
+
+    <main class="w-[min(760px,100%)] mx-auto px-6 pt-14 pb-24">
+      <div class="mb-11 pb-8 border-b border-[rgba(169,177,214,0.14)]">
+        <h1 class="m-0 mb-3.5 text-[clamp(2rem,4.5vw,3rem)] font-bold tracking-[-0.035em] leading-[1.08] text-balance">
+          How Omarchy runs natively in a browser tab.
+        </h1>
+        <p class="m-0 text-base leading-[1.65] text-fg-muted max-w-[62ch]">
+          No remote desktop stream, no VNC server, and no cloud VM. Every packet of systemd, Hyprland, Quickshell, and Arch Linux ARM runs locally inside your browser tab on a WebAssembly Linux 7 kernel and WebGL2 virtio-gpu.
+        </p>
+      </div>
+
+      <pre class="my-7 mb-10 py-[18px] px-5 rounded-[9px] border border-[rgba(169,177,214,0.25)] bg-stage font-mono text-xs leading-[1.65] text-fg-muted overflow-x-auto"><strong class="text-accent font-semibold">Browser Tab (Static Astro + Tailwind Site on GitHub Pages)</strong>
+  ├─ <strong class="text-accent font-semibold">Service Worker (sw.js)</strong>
+  │    ├─ Injects COOP/COEP headers → enables SharedArrayBuffer &amp; 4-vCPU SMP
+  │    └─ Stitches pipelined Range reads across ≤45 MiB zstd EROFS chunks + 4 MiB Cache Storage
+  ├─ <strong class="text-accent font-semibold">unkernel.wasm (Linux 7.3.4 compiled to WebAssembly)</strong>
+  │    ├─ Real Linux MMU, ext4, EROFS (zstd), overlayfs, cgroups, systemd
+  │    └─ <strong class="text-accent font-semibold">kwemu</strong> aarch64 JIT running unmodified Arch Linux ARM binaries
+  ├─ <strong class="text-accent font-semibold">virgl.wasm (virglrenderer → WebGL2)</strong>
+  │    └─ Hardware-accelerated virtio-gpu 3D scanout (/dev/dri/card0 → ImageBitmap)
+  └─ <strong class="text-accent font-semibold">Arch Linux ARM + Omarchy 4.5</strong>
+       ├─ systemd 262 + udev + VT-less seatd (SEATD_VTBOUND=0)
+       ├─ Hyprland 0.56 (Lua config, GLES 3.0, software cursor, AQ_NO_MODIFIERS=1)
+       └─ Quickshell + Tokyo Night + Foot + Neovim + Starship + Btop</pre>
+
+      <section class="mt-11 space-y-3.5">
+        <h2 class="m-0 text-[1.35rem] font-bold tracking-[-0.02em] text-fg flex items-baseline gap-3">
+          <span class="font-mono text-xs font-semibold text-accent flex-none">Step 1</span>
+          Booting a real Linux 7 kernel in WebAssembly
+        </h2>
+        <p class="m-0 text-[15px] leading-[1.72] text-fg-muted max-w-[68ch]">
+          Rather than emulating an x86 PC or faking POSIX syscalls in JavaScript, this runs <code class={inlineCode}>unkernel</code>: Linux 7.3.4 compiled straight to WebAssembly (<code class={inlineCode}>unkernel.wasm</code>) with a real software MMU and a multi-CPU SMP patch. Syscalls, page faults, overlayfs, cgroups, and EROFS run at WebAssembly speed, while unmodified <code class={inlineCode}>aarch64</code> Linux binaries run on <code class={inlineCode}>kwemu</code> (an interpreter + WebAssembly JIT across 4 Web Workers).
+        </p>
+      </section>
+
+      <section class="mt-11 space-y-3.5">
+        <h2 class="m-0 text-[1.35rem] font-bold tracking-[-0.02em] text-fg flex items-baseline gap-3">
+          <span class="font-mono text-xs font-semibold text-accent flex-none">Step 2</span>
+          Preparing an Arch Linux ARM base image for unkernel
+        </h2>
+        <p class="m-0 text-[15px] leading-[1.72] text-fg-muted max-w-[68ch]">
+          Unkernel's bundled initramfs looks for a read-only root image labelled <code class={inlineCode}>kwroot</code> containing <code class={inlineCode}>/usr/lib/kw-distro</code>, then mounts an overlayfs whose writable upper layer lives on a persistent disk labelled <code class={inlineCode}>kwdata</code>. Stock Arch Linux ARM doesn't include those markers or unkernel's <code class={inlineCode}>kwtty</code> vsock daemon, so <code class={inlineCode}>gpu/build.sh</code> builds <code class={inlineCode}>arch.ext4</code> rootlessly under <code class={inlineCode}>fakeroot</code> with three additions:
+        </p>
+        <ul class="m-0 pl-5 list-disc space-y-1.5 text-[14.5px] leading-[1.7] text-fg-muted max-w-[68ch]">
+          <li><code class={inlineCode}>/usr/lib/kw-distro</code> (<code class={inlineCode}>omarchy</code>) and <code class={inlineCode}>/usr/lib/kw-image</code> so overlayfs persists changes to <code class={inlineCode}>kwdata</code> instead of falling back to RAM <code class={inlineCode}>tmpfs</code>.</li>
+          <li><code class={inlineCode}>kwtty.service</code> running <code class={inlineCode}>/usr/bin/kwbox tty serve</code> over <code class={inlineCode}>AF_VSOCK</code> port 1022, enabling host 9p mounts (<code class={inlineCode}>/mnt/stage</code>) and live <code class={inlineCode}>vm.exec()</code> diagnostics.</li>
+          <li>An <code class={inlineCode}>hvc0</code> serial autologin drop-in so the browser's slide-up Console drawer drops straight into a diagnostic shell.</li>
+        </ul>
+      </section>
+
+      <section class="mt-11 space-y-3.5">
+        <h2 class="m-0 text-[1.35rem] font-bold tracking-[-0.02em] text-fg flex items-baseline gap-3">
+          <span class="font-mono text-xs font-semibold text-accent flex-none">Step 3</span>
+          Installing Omarchy 4.5 inside the guest under Node
+        </h2>
+        <p class="m-0 text-[15px] leading-[1.72] text-fg-muted max-w-[68ch]">
+          <code class={inlineCode}>gpu/install.mjs</code> boots <code class={inlineCode}>arch.ext4</code> + an 8 GiB sparse <code class={inlineCode}>omarchy.img</code> (<code class={inlineCode}>kwdata</code>) under Node with direct host networking and runs <code class={inlineCode}>gpu/guest/setup.sh</code> cleanly over <code class={inlineCode}>vm.spawn()</code>:
+        </p>
+        <ul class="m-0 pl-5 list-disc space-y-1.5 text-[14.5px] leading-[1.7] text-fg-muted max-w-[68ch]">
+          <li>Removes the unused bare-metal <code class={inlineCode}>linux-aarch64</code> kernel and 1.3 GiB of <code class={inlineCode}>linux-firmware-*</code> packages before updating.</li>
+          <li>Adds <code class={inlineCode}>DisableSandbox</code> to <code class={inlineCode}>/etc/pacman.conf</code> (pacman 7's Landlock sandbox isn't present in the Wasm kernel) and points <code class={inlineCode}>/etc/pacman.d/mirrorlist</code> at Omarchy's matched aarch64 stable snapshot (<code class={inlineCode}>arm-stable-mirror.omarchy.org</code>) alongside <code class={inlineCode}>pkgs.omarchy.org/stable/aarch64</code> so Hyprland and Aquamarine sonames match exactly.</li>
+          <li>Installs <code class={inlineCode}>extra/mesa</code> explicitly first so <code class={inlineCode}>opengl-driver</code> gets Mesa's <code class={inlineCode}>virgl</code> driver instead of Apple Silicon's <code class={inlineCode}>mesa-aurora</code>.</li>
+          <li>Installs real <code class={inlineCode}>omarchy</code>, <code class={inlineCode}>omarchy-settings</code>, <code class={inlineCode}>hyprland</code>, <code class={inlineCode}>quickshell</code>, <code class={inlineCode}>seatd</code>, <code class={inlineCode}>foot</code>, <code class={inlineCode}>neovim</code>, <code class={inlineCode}>btop</code>, <code class={inlineCode}>fastfetch</code>, <code class={inlineCode}>lazygit</code>, <code class={inlineCode}>starship</code>, and core utilities, keeping all Omarchy themes (with intro videos removed and one background image per theme).</li>
+        </ul>
+      </section>
+
+      <section class="mt-11 space-y-3.5">
+        <h2 class="m-0 text-[1.35rem] font-bold tracking-[-0.02em] text-fg flex items-baseline gap-3">
+          <span class="font-mono text-xs font-semibold text-accent flex-none">Step 4</span>
+          Making Hyprland &amp; Quickshell run without VTs or bare-metal DRM
+        </h2>
+        <p class="m-0 text-[15px] leading-[1.72] text-fg-muted max-w-[68ch]">
+          Getting a real Wayland compositor to render smoothly inside a browser's WebGL2 canvas required solving five subtle Linux graphics &amp; performance details:
+        </p>
+        <ul class="m-0 pl-5 list-disc space-y-1.5 text-[14.5px] leading-[1.7] text-fg-muted max-w-[68ch]">
+          <li><strong class="text-fg">VT-less seat management:</strong> <code class={inlineCode}>unkernel.wasm</code> has no <code class={inlineCode}>CONFIG_VT</code> (<code class={inlineCode}>/dev/tty0</code> does not exist). Running <code class={inlineCode}>seatd -g video</code> with <code class={inlineCode}>SEATD_VTBOUND=0</code> creates a clean non-VT <code class={inlineCode}>seat0</code> so Aquamarine acquires <code class={inlineCode}>/dev/dri/card0</code> and <code class={inlineCode}>/dev/input/event*</code>.</li>
+          <li><strong class="text-fg">Lean systemd user session &amp; direct launchers:</strong> Enabling linger and starting <code class={inlineCode}>user@UID.service</code> provides D-Bus and PipeWire, while fast shims bypass Python <code class={inlineCode}>uwsm-app</code> and desktop scans so Foot launches cleanly.</li>
+          <li><strong class="text-fg">Software cursors &amp; modifier-less DRM:</strong> Unkernel's <code class={inlineCode}>virtio-gpu</code> acknowledges hardware cursor queues as no-ops, so Hyprland runs via <code class={inlineCode}>start-hyprland</code> with <code class={inlineCode}>cursor.no_hardware_cursors = 1</code>, <code class={inlineCode}>xwayland.enabled = false</code>, and <code class={inlineCode}>AQ_NO_MODIFIERS=1</code>.</li>
+          <li><strong class="text-fg">Zero-cost animations &amp; lazy Quickshell rendering:</strong> Omarchy's <code class={inlineCode}>no-animations.lua</code> and <code class={inlineCode}>window-opaque.lua</code> toggles are applied unconditionally, Quickshell renders crisp Wayland SHM layers via <code class={inlineCode}>QT_QUICK_BACKEND=software</code> straight into Hyprland's WebGL2 <code class={inlineCode}>virgl</code> compositor, and heavy menus/panels load lazily on demand.</li>
+          <li><strong class="text-fg">Volatile journal &amp; log permissions:</strong> <code class={inlineCode}>journald</code> runs in volatile RAM mode to avoid IndexedDB write churn, and desktop logs write to <code class={inlineCode}>/var/log/omarchy-desktop.log</code> rather than sticky <code class={inlineCode}>/tmp</code>.</li>
+        </ul>
+      </section>
+
+      <section class="mt-11 space-y-3.5">
+        <h2 class="m-0 text-[1.35rem] font-bold tracking-[-0.02em] text-fg flex items-baseline gap-3">
+          <span class="font-mono text-xs font-semibold text-accent flex-none">Step 5</span>
+          Shipping a multi-gigabyte desktop on static GitHub Pages
+        </h2>
+        <p class="m-0 text-[15px] leading-[1.72] text-fg-muted max-w-[68ch]">
+          GitHub Pages caps individual files at 100 MB, sites at 1 GB, and does not allow custom <code class={inlineCode}>COOP</code>/<code class={inlineCode}>COEP</code> HTTP headers needed for <code class={inlineCode}>SharedArrayBuffer</code>. To run 100% statically with zero external storage:
+        </p>
+        <ul class="m-0 pl-5 list-disc space-y-1.5 text-[14.5px] leading-[1.7] text-fg-muted max-w-[68ch]">
+          <li><strong class="text-fg">Boot-ordered compressed EROFS image:</strong> <code class={inlineCode}>gpu/pack-pages.mjs</code> trims unused bare-metal bloat (down to ~690 MiB), builds a two-pass <code class={inlineCode}>zstd</code>-compressed EROFS image (<code class={inlineCode}>mkfs.erofs --incremental=data -zzstd,9 -L kwroot</code>) placing the boot hot-set and metadata contiguously at the front, and stamps an unkernel <code class={inlineCode}>KWDISTRO</code> header so the browser prefetches it sequentially while the kernel boots.</li>
+          <li><strong class="text-fg">45 MiB static chunks, pipelined Range stitching &amp; local caching:</strong> The EROFS file is split into <code class={inlineCode}>&lt;45 MiB</code> static files under <code class={inlineCode}>distros/chunks/</code> with a content-hashed JSON manifest. The Service Worker (<code class={inlineCode}>sw.js</code>) intercepts <code class={inlineCode}>Range</code> requests for <code class={inlineCode}>distros/omarchy.erofs</code>, pipelines multi-chunk reads with ETag cache-busting, persists streamed 4 MiB blocks and Wasm binaries in versioned Cache Storage for zero-chunk repeat boots, and injects <code class={inlineCode}>COOP: same-origin</code> + <code class={inlineCode}>COEP: require-corp</code> on every response.</li>
+          <li><strong class="text-fg">Persistent browser storage:</strong> User changes made inside the running Omarchy desktop are written to unkernel's built-in <code class={inlineCode}>kwdata</code> overlay stored locally in your browser's IndexedDB.</li>
+        </ul>
+      </section>
+
+      <div class="mt-14 pt-8 border-t border-[rgba(169,177,214,0.14)] flex items-center justify-between flex-wrap gap-4">
+        <p class="m-0 text-fg-muted text-[14.5px]">Ready to try it locally in your browser?</p>
+        <a
+          class="boot-btn inline-flex items-center justify-center gap-2.5 h-[46px] px-[26px] rounded-[8px] border border-[rgba(169,198,255,0.4)] bg-accent text-accent-ink text-[15px] font-bold tracking-[-0.01em] no-underline transition-[transform,background-color,box-shadow] duration-150 hover:bg-accent-hover hover:-translate-y-px"
+          href="./"
+        >
+          <svg class="w-[17px] h-[17px] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+            <line x1="12" y1="2" x2="12" y2="12"/>
+          </svg>
+          <span>Open Omarchy Launcher</span>
+        </a>
+      </div>
+    </main>
+  </div>
+</BaseLayout>

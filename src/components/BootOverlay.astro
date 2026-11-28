@@ -1,0 +1,39 @@
+---
+---
+<section class="boot-overlay absolute inset-0 flex items-center justify-center p-8 bg-[rgba(11,12,18,0.94)] transition-opacity duration-300" id="boot-overlay" hidden aria-live="polite">
+  <div class="w-[min(650px,100%)] flex flex-col gap-[18px]">
+    <div class="flex flex-col gap-2.5">
+      <div class="flex items-center justify-between gap-3">
+        <img src="./assets/logo-light.svg" alt="Omarchy" class="block h-[22px] w-auto" width="110" height="26" />
+        <div class="flex items-center gap-3">
+          <span class="font-mono text-xs tabular-nums text-fg-dim" id="boot-timer">00:00.0</span>
+          <button
+            class="h-7 px-3 rounded-[6px] border border-[rgba(247,118,142,0.42)] bg-[rgba(247,118,142,0.1)] text-[#ffb8c6] text-xs font-semibold cursor-pointer transition-[background-color,border-color,color] duration-150 hover:bg-[rgba(247,118,142,0.22)] hover:border-[rgba(247,118,142,0.7)] hover:text-[#ffe2e8]"
+            id="btn-cancel-boot"
+            type="button"
+          >
+            Cancel boot
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-baseline justify-between gap-3">
+        <p class="m-0 text-[15px] font-medium text-fg" id="boot-stage-text">Initializing WebAssembly Linux kernel…</p>
+        <span class="font-mono text-xs tabular-nums text-fg-muted whitespace-nowrap" id="boot-progress-meta">0% · 0.0 MB</span>
+      </div>
+
+      <div class="w-full h-[7px] rounded-full bg-[rgba(169,177,214,0.12)] overflow-hidden" role="progressbar" id="boot-progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Boot progress">
+        <div class="progress-fill h-full w-full rounded-full bg-accent" id="boot-progress-fill"></div>
+      </div>
+    </div>
+
+    <ol class="boot-steps m-0 p-0 list-none grid grid-cols-4 max-[900px]:grid-cols-2 gap-2" id="boot-steps">
+      <li data-step="kernel" class="active relative pt-2.5 border-t-2 border-[rgba(169,177,214,0.14)] text-[11.5px] text-fg-dim transition-[color,border-color] duration-200"><span>Kernel &amp; Wasm</span></li>
+      <li data-step="rootfs" class="relative pt-2.5 border-t-2 border-[rgba(169,177,214,0.14)] text-[11.5px] text-fg-dim transition-[color,border-color] duration-200"><span>Streaming OS image</span></li>
+      <li data-step="systemd" class="relative pt-2.5 border-t-2 border-[rgba(169,177,214,0.14)] text-[11.5px] text-fg-dim transition-[color,border-color] duration-200"><span>systemd &amp; seatd</span></li>
+      <li data-step="desktop" class="relative pt-2.5 border-t-2 border-[rgba(169,177,214,0.14)] text-[11.5px] text-fg-dim transition-[color,border-color] duration-200"><span>Hyprland &amp; Quickshell</span></li>
+    </ol>
+
+    <pre class="boot-tail m-0 h-[148px] py-3 px-3.5 rounded-[7px] border border-[rgba(169,177,214,0.14)] bg-terminal font-mono text-[11.5px] leading-[1.55] text-fg-muted overflow-hidden whitespace-pre-wrap break-all" id="boot-tail"></pre>
+  </div>
+</section>

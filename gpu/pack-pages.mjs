@@ -551,14 +551,16 @@ if (totalSize > 950 * 1024 * 1024) {
   console.warn(`[pack] WARNING: ${(totalSize / (1024 * 1024)).toFixed(1)} MiB is close to GitHub Pages' 1 GB site cap!`);
 }
 
+// Build Astro + Tailwind static frontend into ./dist/
+console.log("[pack] Building Astro + Tailwind static site...");
+execFileSync("npm", ["run", "build"], { cwd: ROOT_DIR, stdio: "inherit" });
+
 // Assemble ./pages/ static bundle
 rmSync(PAGES_DIR, { recursive: true, force: true });
 mkdirSync(join(PAGES_DIR, "distros", "chunks"), { recursive: true });
 mkdirSync(join(PAGES_DIR, "unkernel"), { recursive: true });
 
-for (const entry of ["index.html", "how-it-works.html", "style.css", "main.js", "sw.js", "assets", "fonts"]) {
-  cpSync(join(GPU_DIR, "web", entry), join(PAGES_DIR, entry), { recursive: true });
-}
+cpSync(join(ROOT_DIR, "dist"), PAGES_DIR, { recursive: true });
 for (const entry of ["web.mjs", "unkernel.wasm", "virgl.mjs", "virgl.wasm", "kwvk-naga.wasm", "_chunks"]) {
   const src = join(GPU_DIR, "pkg/package/dist", entry);
   if (existsSync(src)) cpSync(src, join(PAGES_DIR, "unkernel", entry), { recursive: true });
