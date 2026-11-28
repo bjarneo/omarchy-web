@@ -5,7 +5,9 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PAGES="$ROOT/pages"
 REMOTE_URL=$(git -C "$ROOT" remote get-url origin)
-WORK=$(mktemp -d /tmp/opencode/gh-pages-deploy.XXXXXX)
+WORK="$ROOT/gpu/cache/.gh-pages-deploy"
+rm -rf "$WORK"
+mkdir -p "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
 [[ -f "$PAGES/distros/omarchy.manifest.json" ]] || { echo "Run 'node gpu/pack-pages.mjs' first." >&2; exit 1; }

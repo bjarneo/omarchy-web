@@ -136,10 +136,13 @@ function appendConsole(text) {
   bootTailEl.scrollTop = bootTailEl.scrollHeight;
 }
 
+const IS_LOCAL_DEV = location.hostname === "127.0.0.1" || location.hostname === "localhost";
 const log = (msg) => {
   console.log(msg);
   appendConsole(String(msg));
-  fetch("./log", { method: "POST", body: `${new Date().toISOString()} ${msg}` }).catch(() => {});
+  if (IS_LOCAL_DEV) {
+    fetch("./log", { method: "POST", body: `${new Date().toISOString()} ${msg}` }).catch(() => {});
+  }
 };
 
 function showError(msg) {
@@ -625,7 +628,9 @@ btnFullscreen.addEventListener("click", () => {
 window.shot = (name = "shot.png") => new Promise((resolve) => {
   canvas.toBlob(async (b) => {
     if (!b) return resolve(false);
-    await fetch(`./shot?name=${encodeURIComponent(name)}`, { method: "POST", body: b }).catch(() => {});
+    if (IS_LOCAL_DEV) {
+      await fetch(`./shot?name=${encodeURIComponent(name)}`, { method: "POST", body: b }).catch(() => {});
+    }
     resolve(true);
   });
 });
