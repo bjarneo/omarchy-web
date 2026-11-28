@@ -47,7 +47,10 @@ const btnAudio = document.getElementById("btn-audio");
 const btnConsole = document.getElementById("btn-console");
 const btnShot = document.getElementById("btn-shot");
 const btnFullscreen = document.getElementById("btn-fullscreen");
+const btnFullscreenLabel = document.getElementById("btn-fullscreen-label");
 const btnStop = document.getElementById("btn-stop");
+const cfgSuperKey = document.getElementById("cfg-super-key");
+const superHint = document.getElementById("super-hint");
 
 const consoleDrawer = document.getElementById("console-drawer");
 const consoleOut = document.getElementById("console-output");
@@ -781,6 +784,7 @@ function cleanupVm() {
   shown = false;
   firstGpuFrameAt = 0;
   lastRevealProbeAt = 0;
+  releaseAllGuestKeys();
   setCaptured(false);
   setSuperSticky(false);
   focusHint.hidden = true;
@@ -795,6 +799,15 @@ function cleanupVm() {
 }
 
 // ── Keyboard & pointer passthrough (evdev) ─────────────────────────
+// Host compositors (Hyprland/Omarchy, GNOME, Windows, macOS) intercept physical
+// Super in windowed tabs, and Omarchy Dictation / Superwhisper also bind Right Alt
+// and Ctrl+Alt+Space on many setups. We therefore:
+// 1. Capture physical Super natively in Fullscreen via Keyboard Lock (Wayland
+//    zwp_keyboard_shortcuts_inhibit_v1).
+// 2. Map Alt / Right Alt (incl. AltGraph / ISO_Level3_Shift) and Ctrl+Alt to
+//    Guest Super in windowed mode (configurable via the dock selector).
+// 3. Auto-recapture focus on window focus & first keypress so blur from a host
+//    shortcut never leaves the guest keyboard dead.
 const KEY_LEFTMETA = 125;
 const KEY_LEFTCTRL = 29;
 const KEY_RIGHTCTRL = 97;
@@ -804,7 +817,61 @@ const btnSuperSticky = document.getElementById("btn-super-sticky");
 
 let inputCaptured = false;
 let superSticky = false;
+let keyboardLocked = false;
+let superMode = cfgSuperKey?.value || "alt"; // "alt" (Left+Right Alt) | "ralt" (Right Alt only) | "native"
 let ctrlAltMappedKey = 0;
+let synthMetaKey = 0;
+const heldMetaSources = new Set();
+const downKeyMap = new Map();
+
+function updateSuperIndicator() {
+  const held = heldMetaSources.size > 0 || synthMetaKey !== 0 || ctrlAltMappedKey !== 0;
+  if (btnSuperSticky) btnSuperSticky.dataset.held = String(held);
+}
+
+function updateFullscreenUi() {
+  const inFs = !!document.fullscreenElement;
+  if (btnFullscreenLabel) {
+    btnFullscreenLabel.textContent = inFs
+      ? (keyboardLocked ? "Exit fullscreen · Super locked" : "Exit fullscreen")
+      : "Fullscreen";
+  }
+  if (superHint) {
+    superHint.innerHTML = inFs && keyboardLocked
+      ? "Physical <kbd>Super</kbd> locked (hold <kbd>Esc</kbd> to exit)"
+      : "Fullscreen captures real <kbd>Super</kbd>";
+  }
+}
+
+async function lockKeyboard() {
+  if (!document.fullscreenElement || !navigator.keyboard?.lock) {
+    keyboardLocked = false;
+    updateFullscreenUi();
+    return;
+  }
+  try {
+    await navigator.keyboard.lock();
+    keyboardLocked = true;
+  } catch {
+    keyboardLocked = false;
+  }
+  updateFullscreenUi();
+}
+
+function unlockKeyboard() {
+  try { navigator.keyboard?.unlock?.(); } catch {}
+  keyboardLocked = false;
+  updateFullscreenUi();
+}
+
+function releaseAllGuestKeys() {
+  heldMetaSources.clear();
+  downKeyMap.clear();
+  ctrlAltMappedKey = 0;
+  synthMetaKey = 0;
+  vm?.evdev?.releaseAll();
+  updateSuperIndicator();
+}
 
 function setCaptured(on) {
   inputCaptured = !!(on && shown && vm);
@@ -814,11 +881,11 @@ function setCaptured(on) {
   if (inputCaptured) {
     canvas.focus({ preventScroll: true });
     audio?.resume();
-    if (document.fullscreenElement) {
-      navigator.keyboard?.lock?.().catch(() => {});
+    if (document.fullscreenElement && !keyboardLocked) {
+      lockKeyboard();
     }
   } else {
-    vm?.evdev?.releaseAll();
+    releaseAllGuestKeys();
   }
 }
 
@@ -836,8 +903,27 @@ function sendChord(codes) {
   setCaptured(true);
 }
 
-const isAltRight = (e) => e.code === "AltRight" || e.key === "AltGraph";
-const mapCode = (e) => (isAltRight(e) ? KEY_LEFTMETA : domCodeToLinux(e.code));
+const isPhysicalMeta = (e) =>
+  e.code === "MetaLeft" || e.code === "MetaRight" || e.code === "OSLeft" || e.code === "OSRight"
+  || e.key === "Meta" || e.key === "OS";
+const isAltRight = (e) =>
+  e.code === "AltRight" || e.key === "AltGraph" || (e.key === "Alt" && e.location === 2);
+const isAltLeft = (e) =>
+  e.code === "AltLeft" || (e.key === "Alt" && e.location === 1);
+
+function isGuestSuperTrigger(e) {
+  if (isPhysicalMeta(e)) return true;
+  if (superMode === "alt") return isAltLeft(e) || isAltRight(e);
+  if (superMode === "ralt") return isAltRight(e);
+  return false;
+}
+
+function mapCode(e) {
+  if (isGuestSuperTrigger(e)) return KEY_LEFTMETA;
+  if (isAltRight(e)) return KEY_RIGHTALT;
+  if (isAltLeft(e)) return KEY_LEFTALT;
+  return domCodeToLinux(e.code);
+}
 
 function isTextControl(el) {
   if (!el) return false;
@@ -845,17 +931,32 @@ function isTextControl(el) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
 }
 
+function canCaptureKeys() {
+  return !!(shown && vm?.evdev && consoleDrawer.hidden && !isTextControl(document.activeElement));
+}
+
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (armed) { disarmBoot(); return; }
     if (!bootOverlay.hidden && !shown) { cancelBoot(); return; }
   }
-  if (!inputCaptured || !vm?.evdev || !consoleDrawer.hidden || isTextControl(document.activeElement)) return;
+  if (!canCaptureKeys()) return;
+  if (!inputCaptured) setCaptured(true);
 
+  const keyId = e.code || `${e.key}:${e.location}`;
   const k = mapCode(e);
   if (!k) return;
 
-  if (superSticky && k !== KEY_LEFTMETA && k !== KEY_LEFTCTRL && k !== KEY_RIGHTCTRL && k !== KEY_LEFTALT && k !== KEY_RIGHTALT) {
+  const isModOnly = k === KEY_LEFTCTRL || k === KEY_RIGHTCTRL || k === KEY_LEFTALT || k === KEY_RIGHTALT || k === KEY_LEFTMETA;
+
+  if (e.repeat && isModOnly) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+
+  // One-shot sticky Super: wrap the next non-modifier keypress in guest Super
+  if (superSticky && !isModOnly) {
     e.preventDefault();
     e.stopPropagation();
     setSuperSticky(false);
@@ -863,51 +964,121 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  const isModOnly = k === KEY_LEFTCTRL || k === KEY_RIGHTCTRL || k === KEY_LEFTALT || k === KEY_RIGHTALT || k === KEY_LEFTMETA;
-  if (e.ctrlKey && e.altKey && !isAltRight(e) && !isModOnly) {
+  // Track Guest Super modifier presses (supports physical Super, Alt, Right Alt / AltGraph)
+  if (k === KEY_LEFTMETA) {
     e.preventDefault();
     e.stopPropagation();
-    vm.evdev.key(KEY_LEFTCTRL, false);
-    vm.evdev.key(KEY_RIGHTCTRL, false);
-    vm.evdev.key(KEY_LEFTALT, false);
-    vm.evdev.key(KEY_LEFTMETA, true);
-    vm.evdev.key(k, true);
-    ctrlAltMappedKey = k;
+    const wasEmpty = heldMetaSources.size === 0;
+    heldMetaSources.add(keyId);
+    downKeyMap.set(keyId, KEY_LEFTMETA);
+    if (wasEmpty) vm.evdev.key(KEY_LEFTMETA, true);
+    updateSuperIndicator();
     return;
   }
 
+  // Ctrl + Alt + <key> -> Guest Super + <key> (works across all modes)
+  if (e.ctrlKey && e.altKey && !isModOnly) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) {
+      vm.evdev.key(KEY_LEFTCTRL, false);
+      vm.evdev.key(KEY_RIGHTCTRL, false);
+      vm.evdev.key(KEY_LEFTALT, false);
+      vm.evdev.key(KEY_LEFTMETA, true);
+      vm.evdev.key(k, true);
+      ctrlAltMappedKey = k;
+      downKeyMap.set(keyId, k);
+      updateSuperIndicator();
+    }
+    return;
+  }
+
+  // Fallback synthesis when host/IME swallowed bare AltRight/AltLeft/Meta keydown
+  // but still reports the active modifier bit on the chord key!
+  const implicitSuper = !isModOnly && heldMetaSources.size === 0 && (
+    e.metaKey
+    || (superMode !== "native" && e.getModifierState?.("AltGraph"))
+    || (superMode === "alt" && e.altKey && !e.ctrlKey)
+  );
+  if (implicitSuper) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) {
+      vm.evdev.key(KEY_LEFTALT, false);
+      vm.evdev.key(KEY_RIGHTALT, false);
+      vm.evdev.key(KEY_LEFTMETA, true);
+      vm.evdev.key(k, true);
+      synthMetaKey = k;
+      downKeyMap.set(keyId, k);
+      updateSuperIndicator();
+    }
+    return;
+  }
+
+  downKeyMap.set(keyId, k);
   vm.evdev.key(k, true);
   e.preventDefault();
   e.stopPropagation();
 }, { capture: true });
 
 window.addEventListener("keyup", (e) => {
-  if (!inputCaptured || !vm?.evdev || !consoleDrawer.hidden || isTextControl(document.activeElement)) return;
-  const k = mapCode(e);
-  if (!k) return;
+  if (!vm?.evdev) return;
+  const keyId = e.code || `${e.key}:${e.location}`;
+  const tracked = downKeyMap.get(keyId);
+  const k = tracked ?? mapCode(e);
+  if (tracked !== undefined) downKeyMap.delete(keyId);
 
-  if (ctrlAltMappedKey && (k === ctrlAltMappedKey || k === KEY_LEFTCTRL || k === KEY_RIGHTCTRL || k === KEY_LEFTALT)) {
-    vm.evdev.key(ctrlAltMappedKey, false);
-    vm.evdev.key(KEY_LEFTMETA, false);
-    ctrlAltMappedKey = 0;
+  if (!canCaptureKeys() && tracked === undefined && heldMetaSources.size === 0 && !ctrlAltMappedKey && !synthMetaKey) {
+    return;
+  }
+
+  if (heldMetaSources.delete(keyId)) {
+    if (heldMetaSources.size === 0 && !ctrlAltMappedKey && !synthMetaKey) {
+      vm.evdev.key(KEY_LEFTMETA, false);
+    }
+    updateSuperIndicator();
     e.preventDefault();
     e.stopPropagation();
     return;
   }
 
+  if (ctrlAltMappedKey && (k === ctrlAltMappedKey || k === KEY_LEFTCTRL || k === KEY_RIGHTCTRL || k === KEY_LEFTALT || k === KEY_LEFTMETA)) {
+    vm.evdev.key(ctrlAltMappedKey, false);
+    if (heldMetaSources.size === 0) vm.evdev.key(KEY_LEFTMETA, false);
+    ctrlAltMappedKey = 0;
+    updateSuperIndicator();
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+
+  if (synthMetaKey && (k === synthMetaKey || k === KEY_LEFTMETA || isAltRight(e) || isAltLeft(e) || isPhysicalMeta(e))) {
+    vm.evdev.key(synthMetaKey, false);
+    if (heldMetaSources.size === 0) vm.evdev.key(KEY_LEFTMETA, false);
+    synthMetaKey = 0;
+    updateSuperIndicator();
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+
+  if (!k) return;
   vm.evdev.key(k, false);
   e.preventDefault();
   e.stopPropagation();
 }, { capture: true });
 
 window.addEventListener("blur", () => {
-  ctrlAltMappedKey = 0;
   setCaptured(false);
+});
+window.addEventListener("focus", () => {
+  if (canCaptureKeys()) setCaptured(true);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    ctrlAltMappedKey = 0;
     setCaptured(false);
+  } else if (canCaptureKeys()) {
+    setCaptured(true);
   }
 });
 
@@ -922,10 +1093,20 @@ if (typeof ResizeObserver !== "undefined") {
 window.addEventListener("resize", updateCanvasRect, { passive: true });
 document.addEventListener("fullscreenchange", () => {
   updateCanvasRect();
-  if (document.fullscreenElement && shown) {
-    setCaptured(true);
-    navigator.keyboard?.lock?.().catch(() => {});
+  if (document.fullscreenElement) {
+    lockKeyboard();
+    if (shown) setCaptured(true);
+  } else {
+    unlockKeyboard();
+    if (canCaptureKeys()) setCaptured(true);
   }
+});
+
+cfgSuperKey?.addEventListener("change", () => {
+  superMode = cfgSuperKey.value || "alt";
+  releaseAllGuestKeys();
+  cfgSuperKey.blur();
+  if (shown) setCaptured(true);
 });
 
 displayFrame.addEventListener("pointerdown", () => {
@@ -986,11 +1167,13 @@ canvas.addEventListener("wheel", (e) => {
 }, { passive: false });
 
 btnSuperSticky?.addEventListener("click", () => {
+  btnSuperSticky.blur();
   setSuperSticky(!superSticky);
   if (shown) setCaptured(true);
 });
 for (const btn of document.querySelectorAll("[data-chord]")) {
   btn.addEventListener("click", () => {
+    btn.blur();
     const codes = btn.dataset.chord.split(",").map(Number).filter(Boolean);
     if (codes.length) sendChord(codes);
   });
@@ -1016,10 +1199,12 @@ btnStop.addEventListener("click", async () => {
 });
 
 btnAudio.addEventListener("click", () => {
+  btnAudio.blur();
   if (!audio) return;
   audio.muted = !audio.muted;
   if (!audio.muted) audio.resume();
   btnAudio.setAttribute("aria-pressed", String(!audio.muted));
+  if (shown) setCaptured(true);
 });
 
 function toggleConsole(open) {
@@ -1051,9 +1236,18 @@ consoleForm.addEventListener("submit", (e) => {
   consoleInput.value = "";
 });
 
-btnFullscreen.addEventListener("click", () => {
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else displayFrame.requestFullscreen?.().catch(() => {});
+btnFullscreen.addEventListener("click", async () => {
+  btnFullscreen.blur();
+  if (document.fullscreenElement) {
+    unlockKeyboard();
+    document.exitFullscreen().catch(() => {});
+  } else {
+    try {
+      await displayFrame.requestFullscreen?.();
+      await lockKeyboard();
+    } catch {}
+    if (shown) setCaptured(true);
+  }
 });
 
 window.shot = (name = "shot.png") => new Promise((resolve) => {
@@ -1067,6 +1261,7 @@ window.shot = (name = "shot.png") => new Promise((resolve) => {
 });
 
 btnShot.addEventListener("click", async () => {
+  btnShot.blur();
   await window.shot("manual-shot.png");
   canvas.toBlob((b) => {
     if (!b) return;
@@ -1076,6 +1271,7 @@ btnShot.addEventListener("click", async () => {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
+  if (shown) setCaptured(true);
 });
 
 if (params.get("debug") === "1") setInterval(() => window.shot("shot.png"), 10000);

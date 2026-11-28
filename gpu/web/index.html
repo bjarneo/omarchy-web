@@ -75,14 +75,14 @@
           <span>Capture</span>
         </button>
 
-        <button class="chrome-btn" id="btn-fullscreen" type="button" title="Toggle fullscreen">
+        <button class="chrome-btn" id="btn-fullscreen" type="button" title="Fullscreen captures the physical Super key directly (via Keyboard Lock)">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="15 3 21 3 21 9"/>
             <polyline points="9 21 3 21 3 15"/>
             <line x1="21" y1="3" x2="14" y2="10"/>
             <line x1="3" y1="21" x2="10" y2="14"/>
           </svg>
-          <span>Fullscreen</span>
+          <span id="btn-fullscreen-label">Fullscreen</span>
         </button>
 
         <button class="chrome-btn chrome-btn-danger" id="btn-stop" type="button" title="Shut down virtual machine" hidden>
@@ -197,14 +197,14 @@
 
         <!-- Click-to-focus hint when running and unfocused -->
         <div class="focus-hint" id="focus-hint" hidden>
-          Click display to capture keyboard · use Right Alt or Ctrl+Alt for Super
+          Click display to focus · use Alt for Guest Super, or Fullscreen for physical Super
         </div>
       </div>
     </main>
 
     <footer class="dockbar">
       <div class="shortcuts" aria-label="Guest shortcuts">
-        <button class="dock-action" id="btn-super-sticky" type="button" aria-pressed="false" title="Toggle one-shot Super modifier for the next keypress (or hold Right Alt / Ctrl+Alt)">
+        <button class="dock-action" id="btn-super-sticky" type="button" aria-pressed="false" data-held="false" title="Click for one-shot Super on next key, or hold Alt / Right Alt (or physical Super in Fullscreen)">
           <kbd>Super</kbd> <span>Next key</span>
         </button>
         <button class="dock-action" data-chord="125,28" type="button" title="Send Super+Return (Terminal)">
@@ -222,7 +222,15 @@
           <button class="dock-ws" data-chord="125,4" type="button" title="Workspace 3 (Super+3)">3</button>
           <button class="dock-ws" data-chord="125,5" type="button" title="Workspace 4 (Super+4)">4</button>
         </span>
-        <span class="shortcut host-note"><kbd>Right Alt</kbd> or <kbd>Ctrl+Alt</kbd> = Guest Super</span>
+        <label class="dock-super-map" title="Choose which host key acts as Guest Super in windowed mode (Fullscreen captures physical Super directly)">
+          <span>Super:</span>
+          <select id="cfg-super-key" class="dock-select">
+            <option value="alt" selected>Alt / Right Alt</option>
+            <option value="ralt">Right Alt only</option>
+            <option value="native">Physical Super</option>
+          </select>
+        </label>
+        <span class="shortcut host-note" id="super-hint">Fullscreen captures real <kbd>Super</kbd></span>
       </div>
       <div class="telemetry" id="telemetry">
         <span id="tel-gpu">virtio-gpu 3D</span>
