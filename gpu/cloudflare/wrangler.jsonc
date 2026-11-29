@@ -1,0 +1,11 @@
+// Worker that serves the whole site from R2. Deploy it with gpu/deploy-cloudflare.sh.
+// The script passes SITE_RELEASE with --var. A plain `wrangler deploy` removes it.
+{
+  "name": "omarchy-web",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": true,
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "omarchy-web" }]
+  // To add a custom domain, add this line and deploy again:
+  // "routes": [{ "pattern": "omarchy.example.com", "custom_domain": true }]
+}

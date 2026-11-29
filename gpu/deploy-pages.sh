@@ -1,42 +1,25 @@
 #!/usr/bin/env bash
-# Deploys ./pages/ to the orphan gh-pages branch in batched pushes (<=4 chunks
-# per push) so GitHub never rejects a large pack, then enables GitHub Pages.
+# Publishes the redirect in gpu/gh-pages-redirect/ to the gh-pages branch.
+# The old GitHub Pages site then sends every visitor to the Cloudflare site
+# and removes the old service worker and its cached disk blocks.
+# Each run replaces the gh-pages branch with one new commit.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PAGES="$ROOT/pages"
+SRC="$ROOT/gpu/gh-pages-redirect"
 REMOTE_URL=$(git -C "$ROOT" remote get-url origin)
-WORK="$ROOT/gpu/cache/.gh-pages-deploy"
-rm -rf "$WORK"
-mkdir -p "$WORK"
+WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-[[ -f "$PAGES/distros/omarchy.manifest.json" ]] || { echo "Run 'node gpu/pack-pages.mjs' first." >&2; exit 1; }
+# GitHub Pages serves 404.html for every path that has no file, so old links also redirect.
+cp "$SRC/index.html" "$SRC/sw.js" "$WORK/"
+cp "$SRC/index.html" "$WORK/404.html"
+cp "$SRC/index.html" "$WORK/how-it-works.html"
+: > "$WORK/.nojekyll"
 
 cd "$WORK"
-git init -b gh-pages
-git remote add origin "$REMOTE_URL"
-
-# Commit 1: web app, unkernel wasm, manifest, .nojekyll (everything except chunks/)
-cp -a "$PAGES"/. "$WORK"/
-rm -rf "$WORK/distros/chunks"
-mkdir -p "$WORK/distros/chunks"
+git init -q -b gh-pages
 git add -A
-git commit -m "Deploy Omarchy in a Tab frontend + unkernel runtime"
-git push --force origin gh-pages
+git commit -q -m "Redirect GitHub Pages to Cloudflare"
+git push --force "$REMOTE_URL" gh-pages
 
-# Commit chunks in batches of 4 (~180 MiB each) so every push stays well below GitHub limits
-mapfile -t CHUNKS < <(find "$PAGES/distros/chunks" -maxdepth 1 -type f -name '*.bin' | sort)
-total=${#CHUNKS[@]}
-batch=4
-for ((i = 0; i < total; i += batch)); do
-  end=$((i + batch))
-  (( end > total )) && end=$total
-  for ((j = i; j < end; j++)); do
-    cp "${CHUNKS[$j]}" "$WORK/distros/chunks/"
-  done
-  git add distros/chunks
-  git commit -m "Add EROFS rootfs chunks $((i + 1))..$end of $total"
-  git push origin gh-pages
-done
-
-echo "Deployed gh-pages ($total chunks) to $REMOTE_URL"
+echo "Deployed the GitHub Pages redirect to $REMOTE_URL"

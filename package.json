@@ -11,7 +11,9 @@
     "serve": "node gpu/serve.mjs",
     "serve:pages": "PAGES=1 node gpu/serve.mjs",
     "pack": "node gpu/pack-pages.mjs",
-    "deploy": "./gpu/deploy-pages.sh"
+    "deploy": "./gpu/deploy-cloudflare.sh",
+    "deploy:local": "CF_TARGET=local ./gpu/deploy-cloudflare.sh",
+    "deploy:pages": "./gpu/deploy-pages.sh"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.0",

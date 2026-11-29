@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Flattens gpu/arch.ext4 + gpu/omarchy.img into a lean, boot-ordered,
 // zstd-compressed EROFS image (omarchy.erofs) with an unkernel KWDISTRO
-// prefetch header, splits it into <=45 MiB static chunks for GitHub Pages,
-// and assembles ./pages/.
+// prefetch header, splits it into <=45 MiB chunks under a content-versioned
+// folder, and assembles ./pages/ for Cloudflare R2.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -29,7 +29,7 @@ const OUT_DIR = join(GPU_DIR, "cache", "erofs-out");
 const BOOT_TAR = join(OUT_DIR, "boot.tar");
 const COLD_TAR = join(OUT_DIR, "cold.tar");
 const EROFS_PATH = join(OUT_DIR, "omarchy.erofs");
-const CHUNK_SIZE = 45 * 1024 * 1024; // 45 MiB (< GitHub's 50 MiB warn / 100 MiB hard limit)
+const CHUNK_SIZE = 45 * 1024 * 1024; // 45 MiB, far below Wrangler's 300 MiB R2 upload limit
 const MKFS_EROFS = process.env.MKFS_EROFS || (existsSync("/tmp/opencode/erofs-x86/usr/bin/mkfs.erofs") ? "/tmp/opencode/erofs-x86/usr/bin/mkfs.erofs" : "mkfs.erofs");
 
 mkdirSync(OUT_DIR, { recursive: true });
@@ -548,9 +548,6 @@ if (!bootPrefetchBytes) {
 }
 
 console.log(`[pack] omarchy.erofs size: ${(totalSize / (1024 * 1024)).toFixed(1)} MiB (${totalSize} bytes)`);
-if (totalSize > 950 * 1024 * 1024) {
-  console.warn(`[pack] WARNING: ${(totalSize / (1024 * 1024)).toFixed(1)} MiB is close to GitHub Pages' 1 GB site cap!`);
-}
 
 // Build Astro + Tailwind static frontend into ./dist/
 console.log("[pack] Building Astro + Tailwind static site...");
@@ -568,19 +565,24 @@ for (const entry of ["web.mjs", "unkernel.wasm", "virgl.mjs", "virgl.wasm", "kwv
 }
 writeFileSync(join(PAGES_DIR, ".nojekyll"), "");
 
-// Split omarchy.erofs into <=45 MiB chunks and compute ETag hash
-const chunks = [];
+// Hash omarchy.erofs first: the digest names the chunk folder, so every image
+// gets new chunk URLs that are safe to cache forever.
 const hash = createHash("sha256");
+for await (const d of createReadStream(EROFS_PATH)) hash.update(d);
+const digest = hash.digest("hex").slice(0, 16);
+
+// Split omarchy.erofs into <=45 MiB chunks in distros/chunks/<digest>/
+const chunks = [];
 const numChunks = Math.ceil(totalSize / CHUNK_SIZE);
+mkdirSync(join(PAGES_DIR, "distros", "chunks", digest), { recursive: true });
 for (let i = 0; i < numChunks; i++) {
   const start = i * CHUNK_SIZE;
   const end = Math.min(totalSize - 1, start + CHUNK_SIZE - 1);
-  const name = `chunks/${String(i).padStart(3, "0")}.bin`;
+  const name = `chunks/${digest}/${String(i).padStart(3, "0")}.bin`;
   const dstPath = join(PAGES_DIR, "distros", name);
   await new Promise((resolve, reject) => {
     const r = createReadStream(EROFS_PATH, { start, end });
     const w = createWriteStream(dstPath);
-    r.on("data", (d) => hash.update(d));
     r.on("error", reject);
     w.on("error", reject);
     w.on("finish", resolve);
@@ -590,7 +592,6 @@ for (let i = 0; i < numChunks; i++) {
   console.log(`[pack] wrote ${name} (${((end - start + 1) / (1024 * 1024)).toFixed(1)} MiB)`);
 }
 
-const digest = hash.digest("hex").slice(0, 16);
 const estimatedBootBytes = bootPrefetchBytes > 0
   ? Math.min(totalSize, bootPrefetchBytes + 16 * 1024 * 1024)
   : Math.min(totalSize, Math.round(totalSize * 0.25) + 15 * 1024 * 1024);

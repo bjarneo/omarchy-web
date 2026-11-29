@@ -23,3 +23,6 @@ gpu/web/distros/chunks/
 /.astro/
 /pages/
 /node_modules/
+
+# Wrangler local state (local R2 objects, wrangler dev cache)
+.wrangler/

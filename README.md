@@ -2,15 +2,16 @@
 
 Boot real **Omarchy 4.5** (Arch Linux ARM, systemd, Hyprland 0.56, Quickshell, Foot, Neovim, Btop, Fastfetch) locally inside a browser tab — no remote desktop stream, no VNC, and no server-side VM.
 
-- **Live site:** https://bjarneo.github.io/omarchy-web/
-- **How it's made:** https://bjarneo.github.io/omarchy-web/how-it-works.html
+- **Live site:** https://omarchy-web.dothash.workers.dev/
+- **How it's made:** https://omarchy-web.dothash.workers.dev/how-it-works
+- **Old GitHub Pages URL:** https://bjarneo.github.io/omarchy-web/ redirects to the live site.
 
 ## How it works
 
 - **Linux 7.3.4 compiled to WebAssembly** (`unkernel.wasm`) runs the real Linux kernel, MMU, overlayfs, cgroups, and zstd EROFS natively in Wasm.
 - **`kwemu` aarch64 JIT** runs unmodified Arch Linux ARM binaries across up to 16 Web Workers (SMP).
 - **`gpu-worker.js` and `virgl.wasm` over WebGL2** run the `virtio-gpu` 3D renderer (`/dev/dri/card0`) on a dedicated Web Worker with zero-copy `ImageBitmap` presentation and automatic resolution scaling for integrated and software GPUs.
-- **100% static Astro + Tailwind GitHub Pages delivery:** `public/sw.js` injects `COOP`/`COEP` headers for `SharedArrayBuffer`, stitches HTTP `Range` requests across `≤45 MiB` static chunks of a boot-ordered zstd EROFS rootfs (`omarchy.erofs` with a `KWDISTRO` sequential prefetch header), and caches streamed 4 MiB blocks + Wasm modules locally in Cache Storage for near-zero-network repeat boots. Your changes persist locally in IndexedDB.
+- **Static Astro + Tailwind site on Cloudflare R2:** one Worker serves the app and the disk chunks from R2 with native `COOP`/`COEP` headers. On hosts that cannot send these headers, such as `npm run serve:pages`, `public/sw.js` injects them. `public/sw.js` also stitches HTTP `Range` requests across `≤45 MiB` static chunks of a boot-ordered zstd EROFS rootfs (`omarchy.erofs` with a `KWDISTRO` sequential prefetch header), and caches streamed 4 MiB blocks + Wasm modules locally in Cache Storage for near-zero-network repeat boots. Your changes persist locally in IndexedDB.
 
 ## Build & run locally
 
@@ -25,18 +26,60 @@ REBUILD_BASE=1 REBUILD_DATA=1 ./gpu/build.sh
 npm run build && npm run serve
 # Open http://127.0.0.1:8640/  (or run `npm run dev` for Astro HMR)
 
-# 3. Pack a 100% static GitHub Pages bundle into ./pages/
+# 3. Pack the static bundle into ./pages/
 npm run pack
 
-# 4. Test the GitHub Pages bundle locally (without server COOP/COEP headers)
+# 4. Test the bundle locally without server COOP/COEP headers. sw.js adds them.
 npm run serve:pages
 # Open http://127.0.0.1:8641/
+```
 
-# 5. Deploy static ./pages/ bundle to gh-pages
+## Deploy to Cloudflare R2
+
+One Worker serves the whole site from one R2 bucket. The default URL is `https://omarchy-web.<account>.workers.dev`. You do not need a domain.
+
+R2 holds 2 kinds of objects:
+
+- `distros/chunks/<digest16>/NNN.bin` holds the disk chunks. The folder name is the image digest, so the Worker serves the chunks as immutable.
+- `site/<release>/` holds the app, the Wasm runtime and the disk manifest. The release ID is a hash of the files.
+
+`gpu/deploy-cloudflare.sh` uploads the chunks first, then the app release. It deploys the Worker last with `SITE_RELEASE=<release>`, which makes the release live. Each upload writes a `.complete` marker, so a repeat run skips the uploads that are done.
+
+To log in one time, run:
+
+```bash
+npx wrangler login
+```
+
+To deploy a release, run:
+
+```bash
+npm run pack
 npm run deploy
 ```
 
-## Browser requirements
+The script creates the `omarchy-web` R2 bucket if it does not exist. If your login has more than 1 Cloudflare account, set `CLOUDFLARE_ACCOUNT_ID`.
 
-- Chrome / Edge 137+, Firefox 153+, or Safari 27+ (requires WebAssembly JSPI + WebGL2).
-- First boot streams ~150 MB on demand; two-click confirmation and Cancel are built in.
+To test the Cloudflare setup on your computer, run `npm run deploy:local`. This uploads to local R2 and starts `wrangler dev` on http://127.0.0.1:8787/.
+
+To roll back, deploy the Worker with an earlier release ID from the R2 bucket:
+
+```bash
+npx wrangler@4.169.1 deploy --config gpu/cloudflare/wrangler.jsonc --var SITE_RELEASE:<release>
+```
+
+Old releases and old disk versions stay in R2. Each disk version is about 1.2 GB, and the R2 free plan includes 10 GB. Delete old versions in the Cloudflare dashboard.
+
+To add a custom domain, uncomment the `routes` line in `gpu/cloudflare/wrangler.jsonc` and deploy again.
+
+## GitHub Pages redirect
+
+https://bjarneo.github.io/omarchy-web/ sends every path to the same path on the live site. Before the redirect, it removes the old service worker and its Cache Storage. IndexedDB keeps the visitor's VM changes on the old origin.
+
+The redirect pages are in `gpu/gh-pages-redirect/`. To publish them to the `gh-pages` branch, run:
+
+```bash
+npm run deploy:pages
+```
+
+Each run replaces the `gh-pages` branch with one new commit.
