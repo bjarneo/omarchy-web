@@ -142,7 +142,17 @@
   box-shadow: 0 10px 28px -8px rgba(122, 162, 247, 0.45);
 }
 .boot-btn:hover:not(:disabled) {
+  background: var(--color-accent-hover);
   box-shadow: 0 14px 34px -8px rgba(122, 162, 247, 0.56);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app[data-state="booting"] .state-dot {
+    animation: none;
+  }
+  .progress-fill {
+    transition: none;
+  }
 }
 .boot-btn[data-armed="true"] {
   background: var(--color-warn);

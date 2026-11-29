@@ -256,6 +256,7 @@ function ensureLoaded(width, height) {
       }
       return initData;
     },
+  ).catch(
     (e) => {
       failed = true;
       status.loadMs = performance.now() - t0;
@@ -738,7 +739,7 @@ function startStatsLoop() {
     const fps = Math.round((fpsFrames * 1000) / dt);
     fpsFrames = 0;
     lastStatsAt = now;
-    if (kernelPort || stats.presents > 0) {
+    if (kernelPort) {
       self.postMessage({
         t: "stats",
         fps,
@@ -795,6 +796,7 @@ self.onmessage = async (ev) => {
       break;
     }
     case "attach": {
+      startStatsLoop();
       if (kernelPort) {
         kernelPort.onmessage = null;
         try { kernelPort.close(); } catch {}
@@ -811,6 +813,8 @@ self.onmessage = async (ev) => {
       break;
     }
     case "reset": {
+      clearInterval(statsTimer);
+      statsTimer = 0;
       if (kernelPort) {
         kernelPort.onmessage = null;
         try { kernelPort.close(); } catch {}

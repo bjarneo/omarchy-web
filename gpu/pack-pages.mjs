@@ -13,6 +13,7 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -483,6 +484,9 @@ ls -lh /mnt/out/boot.tar /mnt/out/cold.tar
     env.LD_LIBRARY_PATH = `/tmp/opencode/erofs-x86/usr/lib:${env.LD_LIBRARY_PATH || ""}`;
   }
 
+  // Keep the guest's image decode cost within the supported display sizes.
+  execFileSync("python3", [join(GPU_DIR, "optimize-wallpapers.py"), BOOT_TAR, COLD_TAR], { stdio: "inherit" });
+
   console.log(`[pack] Pass 1: compressing boot.tar -> ${EROFS_PATH} with ${MKFS_EROFS} (-zzstd,9, 4K pclusters)...`);
   execFileSync(MKFS_EROFS, [
     "--tar=f",
@@ -596,6 +600,20 @@ const estimatedBootBytes = bootPrefetchBytes > 0
   ? Math.min(totalSize, bootPrefetchBytes + 16 * 1024 * 1024)
   : Math.min(totalSize, Math.round(totalSize * 0.25) + 15 * 1024 * 1024);
 
+const runtimeHash = createHash("sha256");
+async function hashRuntime(dir, prefix = "") {
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const relative = `${prefix}${entry.name}`;
+    if (entry.isDirectory()) {
+      await hashRuntime(join(dir, entry.name), `${relative}/`);
+    } else {
+      runtimeHash.update(relative + "\0");
+      for await (const bytes of createReadStream(join(dir, entry.name))) runtimeHash.update(bytes);
+    }
+  }
+}
+await hashRuntime(join(PAGES_DIR, "unkernel"));
+
 const manifest = {
   mode: "chunked",
   format: "erofs-zstd",
@@ -604,6 +622,7 @@ const manifest = {
   prefetchBytes: bootPrefetchBytes,
   estimatedBootBytes,
   etag: `"omarchy-erofs-${digest}"`,
+  runtimeVersion: runtimeHash.digest("hex").slice(0, 16),
   chunks,
 };
 writeFileSync(join(PAGES_DIR, "distros", "omarchy.manifest.json"), JSON.stringify(manifest, null, 2) + "\n");

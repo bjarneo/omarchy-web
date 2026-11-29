@@ -15,6 +15,10 @@ Boot real **Omarchy 4.5** (Arch Linux ARM, systemd, Hyprland 0.56, Quickshell, F
 
 ## Build & run locally
 
+The image build uses `fakeroot`, `bsdtar`, and `mkfs.ext4`.
+The static bundle also needs `mkfs.erofs`, Python 3, and ImageMagick.
+The bundle limits guest wallpapers to 1920×1080 to reduce image decode time and memory use.
+
 ```bash
 # 0. Install Astro + Tailwind CSS dependencies
 npm install
@@ -33,6 +37,24 @@ npm run pack
 npm run serve:pages
 # Open http://127.0.0.1:8641/
 ```
+
+To apply guest changes to a cached image, rebuild the bundle:
+
+```bash
+REPACK=1 npm run pack
+```
+
+## Tests
+
+Run the regression tests with Node.js 24 or later:
+
+```bash
+npm test
+```
+
+The tests cover disk streams, cache versions, boot cancellation, guest input, GPU errors, and HTTP responses.
+They do not require disk images or a desktop session.
+The wallpaper archive test also uses Python 3 and ImageMagick. It skips the check if either tool is absent.
 
 ## Deploy to Cloudflare R2
 

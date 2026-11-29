@@ -446,14 +446,16 @@ Item {
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
 
-      BackgroundMedia {
+      Image {
         id: base
         anchors.fill: parent
-        path: root.displayedBackground
-        version: root.reloadVersion
-        cached: true
-        constrainDecode: true
-        decodeSize: panel.sized ? Qt.size(panel.decodeWidth, panel.decodeHeight) : Qt.size(0, 0)
+        source: root.displayedBackground ? root.imageUrl(root.displayedBackground) + (root.reloadVersion ? "?v=" + root.reloadVersion : "") : ""
+        // Decode the packaged still directly, without the asynchronous image loader.
+        asynchronous: false
+        cache: true
+        fillMode: Image.PreserveAspectCrop
+        sourceSize: panel.sized ? Qt.size(panel.decodeWidth, panel.decodeHeight) : Qt.size(0, 0)
+        readonly property bool ready: status === Image.Ready
       }
 
       MouseArea {

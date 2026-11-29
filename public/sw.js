@@ -124,8 +124,9 @@ async function fetchChunkWithRetry(chunkUrl, relStart, relEnd, signal) {
         headers: { Range: `bytes=${relStart}-${relEnd}` },
         signal,
       });
-      if (res.ok || res.status === 206) return res;
+      if (res.status === 200 || res.status === 206) return res;
       lastErr = new Error(`Chunk ${chunkUrl} HTTP ${res.status}`);
+      await res.body?.cancel();
     } catch (e) {
       if (signal?.aborted) throw e;
       lastErr = e;
@@ -148,10 +149,13 @@ async function streamNetworkRange(manifest, base, rangeStart, rangeEnd, signal, 
     const relStart = idx === firstChunk ? rangeStart - cStart : 0;
     const relEnd = idx === lastChunk ? rangeEnd - cStart : chunkSize - 1;
     const url = new URL(chunks[idx] + ver, base).href;
+    const promise = fetchChunkWithRetry(url, relStart, relEnd, signal);
+    // A later chunk can fail before the current chunk finishes.
+    promise.catch(() => {});
     return {
       relStart,
       relEnd,
-      promise: fetchChunkWithRetry(url, relStart, relEnd, signal),
+      promise,
     };
   };
 
@@ -163,26 +167,41 @@ async function streamNetworkRange(manifest, base, rangeStart, rangeEnd, signal, 
     current = next;
 
     const res = await promise;
+    const expected = relEnd - relStart + 1;
+    let received = 0;
+    const deliver = async (piece) => {
+      received += piece.byteLength;
+      if (received > expected) throw new Error("Chunk response exceeds the requested length");
+      await onPiece(piece);
+    };
+    const contentRange = res.headers.get("content-range");
+    if (res.status === 206 && contentRange && !contentRange.startsWith(`bytes ${relStart}-${relEnd}/`)) {
+      await res.body?.cancel();
+      throw new Error("Unexpected chunk response range");
+    }
     if (res.status === 200) {
       const full = new Uint8Array(await res.arrayBuffer());
       const slice = full.subarray(relStart, relEnd + 1);
-      onPiece(slice);
+      await deliver(slice);
     } else if (res.body) {
       const reader = res.body.getReader();
       try {
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          if (value && value.byteLength > 0) onPiece(value);
+          if (value && value.byteLength > 0) await deliver(value);
         }
       } catch (e) {
         reader.cancel().catch(() => {});
         throw e;
+      } finally {
+        reader.releaseLock();
       }
     } else {
       const buf = new Uint8Array(await res.arrayBuffer());
-      if (buf.byteLength > 0) onPiece(buf);
+      if (buf.byteLength > 0) await deliver(buf);
     }
+    if (received !== expected) throw new Error(`Truncated chunk response: expected ${expected} bytes, received ${received}`);
   }
 }
 
@@ -274,153 +293,183 @@ async function serveChunkedDisk(request, manifest) {
   const firstBlk = Math.floor(start / CACHE_BLOCK_SIZE);
   const lastBlk = Math.floor(end / CACHE_BLOCK_SIZE);
 
+  const abort = new AbortController();
+  let resume = null;
+  let cancelled = false;
+  const onAbort = () => {
+    abort.abort(request.signal.reason);
+    resume?.();
+  };
+  request.signal.addEventListener("abort", onAbort, { once: true });
+  if (request.signal.aborted) onAbort();
+
   const stream = new ReadableStream({
-    async start(controller) {
-      try {
-        // Check which 4 MiB blocks already live in Cache Storage
-        const hits = new Map();
-        if (cache) {
-          const checks = [];
-          for (let b = firstBlk; b <= lastBlk; b++) {
-            checks.push(
-              cache.match(blockCacheUrl(etag, b)).then((res) => {
-                if (res) hits.set(b, res);
-              }).catch(() => {}),
-            );
-          }
-          await Promise.all(checks);
+    start(controller) {
+      const enqueue = async (piece) => {
+        abort.signal.throwIfAborted();
+        controller.enqueue(piece);
+        if (controller.desiredSize <= 0) {
+          await new Promise((resolve) => { resume = resolve; });
+          resume = null;
+          abort.signal.throwIfAborted();
         }
-
-        // Helper to stream a contiguous cache-miss byte span [mStart, mEnd]
-        // while opportunistically populating Cache Storage for any completely covered 4 MiB blocks.
-        const streamMiss = async (mStart, mEnd) => {
-          let pos = mStart;
-          const isProbe = mStart === 0 && (mEnd - mStart + 1) === Math.min(PROBE_SIZE, totalSize);
-          let probeAcc = isProbe ? new Uint8Array(mEnd - mStart + 1) : null;
-          let probeFill = 0;
-
-          // Active 4 MiB block accumulator for cache persistence
-          let accBlk = -1;
-          let accBuf = null;
-          let accFill = 0;
-          let accExpected = 0;
-
-          // If prefetch starts right after probe (256 KiB), combine with cached probeHeadCache to populate block 0!
-          if (cache && mStart === PROBE_SIZE && probeHeadCache?.etag === etag && probeHeadCache.bytes.byteLength === PROBE_SIZE) {
-            const blk0End = Math.min(totalSize, CACHE_BLOCK_SIZE) - 1;
-            if (mEnd >= blk0End) {
-              accBlk = 0;
-              accExpected = blk0End + 1;
-              accBuf = new Uint8Array(accExpected);
-              accBuf.set(probeHeadCache.bytes, 0);
-              accFill = PROBE_SIZE;
+      };
+      const pump = async () => {
+        try {
+          // Check which 4 MiB blocks already live in Cache Storage
+          const hits = new Map();
+          if (cache) {
+            const checks = [];
+            for (let b = firstBlk; b <= lastBlk; b++) {
+              checks.push(
+                cache.match(blockCacheUrl(etag, b)).then((res) => {
+                  if (res) hits.set(b, res);
+                }).catch(() => {}),
+              );
             }
+            await Promise.all(checks);
           }
 
-          await streamNetworkRange(manifest, base, mStart, mEnd, request.signal, (piece) => {
-            controller.enqueue(piece);
-            queueBytesReport(piece.byteLength, "disk");
+          // Stream a cache miss and persist each complete 4 MiB block.
+          const streamMiss = async (mStart, mEnd) => {
+            let pos = mStart;
+            const isProbe = mStart === 0 && (mEnd - mStart + 1) === Math.min(PROBE_SIZE, totalSize);
+            let probeAcc = isProbe ? new Uint8Array(mEnd - mStart + 1) : null;
+            let probeFill = 0;
 
-            if (probeAcc) {
-              probeAcc.set(piece, probeFill);
-              probeFill += piece.byteLength;
-            }
+            // Active 4 MiB block accumulator for cache persistence
+            let accBlk = -1;
+            let accBuf = null;
+            let accFill = 0;
+            let accExpected = 0;
 
-            if (cache) {
-              let off = 0;
-              while (off < piece.byteLength) {
-                const curByte = pos + off;
-                const b = Math.floor(curByte / CACHE_BLOCK_SIZE);
-                const bStart = b * CACHE_BLOCK_SIZE;
-                const bEnd = Math.min(totalSize, bStart + CACHE_BLOCK_SIZE) - 1;
-                const bLen = bEnd - bStart + 1;
-
-                if (accBlk !== b) {
-                  // Only start accumulating a block if we start at byte 0 of it AND mEnd covers the whole block
-                  if (curByte === bStart && mEnd >= bEnd) {
-                    accBlk = b;
-                    accExpected = bLen;
-                    accBuf = new Uint8Array(bLen);
-                    accFill = 0;
-                  } else {
-                    accBlk = -1;
-                    accBuf = null;
-                    // Jump to next block boundary
-                    const toNext = bEnd - curByte + 1;
-                    off += Math.min(piece.byteLength - off, toNext);
-                    continue;
-                  }
-                }
-
-                const take = Math.min(piece.byteLength - off, accExpected - accFill);
-                accBuf.set(piece.subarray(off, off + take), accFill);
-                accFill += take;
-                off += take;
-
-                if (accFill === accExpected) {
-                  const finishedBlk = accBlk;
-                  const finishedBuf = accBuf;
-                  accBlk = -1;
-                  accBuf = null;
-                  putCacheBlock(cache, blockCacheUrl(etag, finishedBlk), finishedBuf);
-                }
+            // Combine the probe with the next range to complete block 0.
+            if (cache && mStart === PROBE_SIZE && probeHeadCache?.etag === etag && probeHeadCache.bytes.byteLength === PROBE_SIZE) {
+              const blk0End = Math.min(totalSize, CACHE_BLOCK_SIZE) - 1;
+              if (mEnd >= blk0End) {
+                accBlk = 0;
+                accExpected = blk0End + 1;
+                accBuf = new Uint8Array(accExpected);
+                accBuf.set(probeHeadCache.bytes, 0);
+                accFill = PROBE_SIZE;
               }
             }
 
-            pos += piece.byteLength;
-          });
+            await streamNetworkRange(manifest, base, mStart, mEnd, abort.signal, async (piece) => {
+              await enqueue(piece);
+              queueBytesReport(piece.byteLength, "disk");
 
-          if (probeAcc && probeFill === probeAcc.byteLength) {
-            probeHeadCache = { etag, bytes: probeAcc };
-            putCacheBlock(cache, probeCacheUrl(etag), probeAcc);
-          }
-        };
+              if (probeAcc) {
+                probeAcc.set(piece, probeFill);
+                probeFill += piece.byteLength;
+              }
 
-        // Walk blocks in order, coalescing adjacent misses into one contiguous network stream
-        let missStart = -1;
-        let missEnd = -1;
-        const flushMiss = async () => {
-          if (missStart >= 0) {
-            const s = missStart;
-            const e = missEnd;
-            missStart = -1;
-            missEnd = -1;
-            await streamMiss(s, e);
-          }
-        };
+              if (cache) {
+                let off = 0;
+                while (off < piece.byteLength) {
+                  const curByte = pos + off;
+                  const b = Math.floor(curByte / CACHE_BLOCK_SIZE);
+                  const bStart = b * CACHE_BLOCK_SIZE;
+                  const bEnd = Math.min(totalSize, bStart + CACHE_BLOCK_SIZE) - 1;
+                  const bLen = bEnd - bStart + 1;
 
-        for (let b = firstBlk; b <= lastBlk; b++) {
-          const bStart = b * CACHE_BLOCK_SIZE;
-          const bEnd = Math.min(totalSize, bStart + CACHE_BLOCK_SIZE) - 1;
-          const needStart = Math.max(start, bStart);
-          const needEnd = Math.min(end, bEnd);
-          const hit = hits.get(b);
+                  if (accBlk !== b) {
+                    // Accumulate only blocks that the range covers in full.
+                    if (curByte === bStart && mEnd >= bEnd) {
+                      accBlk = b;
+                      accExpected = bLen;
+                      accBuf = new Uint8Array(bLen);
+                      accFill = 0;
+                    } else {
+                      accBlk = -1;
+                      accBuf = null;
+                      const toNext = bEnd - curByte + 1;
+                      off += Math.min(piece.byteLength - off, toNext);
+                      continue;
+                    }
+                  }
 
-          if (hit) {
-            await flushMiss();
-            const full = new Uint8Array(await hit.arrayBuffer());
-            const expectedLen = bEnd - bStart + 1;
-            if (full.byteLength === expectedLen) {
-              const slice = (needStart === bStart && needEnd === bEnd)
-                ? full
-                : full.subarray(needStart - bStart, needEnd - bStart + 1);
-              controller.enqueue(slice);
-              queueBytesReport(slice.byteLength, "cache");
-              continue;
+                  const take = Math.min(piece.byteLength - off, accExpected - accFill);
+                  accBuf.set(piece.subarray(off, off + take), accFill);
+                  accFill += take;
+                  off += take;
+
+                  if (accFill === accExpected) {
+                    const finishedBlk = accBlk;
+                    const finishedBuf = accBuf;
+                    accBlk = -1;
+                    accBuf = null;
+                    await putCacheBlock(cache, blockCacheUrl(etag, finishedBlk), finishedBuf);
+                  }
+                }
+              }
+
+              pos += piece.byteLength;
+            });
+
+            if (probeAcc && probeFill === probeAcc.byteLength) {
+              probeHeadCache = { etag, bytes: probeAcc };
+              await putCacheBlock(cache, probeCacheUrl(etag), probeAcc);
             }
-          }
+          };
 
-          if (missStart < 0) missStart = needStart;
-          missEnd = needEnd;
+          // Combine adjacent cache misses into one network stream.
+          let missStart = -1;
+          let missEnd = -1;
+          const flushMiss = async () => {
+            if (missStart >= 0) {
+              const s = missStart;
+              const e = missEnd;
+              missStart = -1;
+              missEnd = -1;
+              await streamMiss(s, e);
+            }
+          };
+
+          for (let b = firstBlk; b <= lastBlk; b++) {
+            const bStart = b * CACHE_BLOCK_SIZE;
+            const bEnd = Math.min(totalSize, bStart + CACHE_BLOCK_SIZE) - 1;
+            const needStart = Math.max(start, bStart);
+            const needEnd = Math.min(end, bEnd);
+            const hit = hits.get(b);
+
+            if (hit) {
+              await flushMiss();
+              const full = new Uint8Array(await hit.arrayBuffer());
+              const expectedLen = bEnd - bStart + 1;
+              if (full.byteLength === expectedLen) {
+                const slice = (needStart === bStart && needEnd === bEnd)
+                  ? full
+                  : full.subarray(needStart - bStart, needEnd - bStart + 1);
+                await enqueue(slice);
+                queueBytesReport(slice.byteLength, "cache");
+                continue;
+              }
+            }
+
+            if (missStart < 0) missStart = needStart;
+            missEnd = needEnd;
+          }
+          await flushMiss();
+          controller.close();
+          flushBytesReport();
+        } catch (err) {
+          if (!cancelled) controller.error(err);
+        } finally {
+          request.signal.removeEventListener("abort", onAbort);
+          abort.abort();
         }
-        await flushMiss();
-        controller.close();
-        flushBytesReport();
-      } catch (err) {
-        controller.error(err);
-      }
+      };
+      void pump();
     },
-  });
+    pull() { resume?.(); },
+    cancel(reason) {
+      cancelled = true;
+      abort.abort(reason);
+      request.signal.removeEventListener("abort", onAbort);
+      resume?.();
+    },
+  }, { highWaterMark: 256 * 1024, size: (piece) => piece.byteLength });
 
   return new Response(stream, { status, headers });
 }
@@ -438,7 +487,9 @@ async function fetchWithAssetCache(request, isWasm, trackBg) {
   try {
     if (isWasm) {
       const manifest = await loadManifest().catch(() => null);
-      cache = manifest ? await openErofsCache(manifest.etag) : await caches.open(ASSET_CACHE_NAME);
+      // The runtime can change without a new disk image.
+      // Unversioned Wasm must use HTTP revalidation, not an old Cache Storage entry.
+      if (manifest?.runtimeVersion) cache = await caches.open(`${ASSET_CACHE_NAME}:${manifest.runtimeVersion}`);
     } else {
       cache = await caches.open(ASSET_CACHE_NAME);
     }

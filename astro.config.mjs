@@ -23,8 +23,27 @@ function unkernelDevPlugin() {
         res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 
         const url = new URL(req.url || "/", "http://x");
+        if (url.pathname === "/api/status" && req.method === "GET") {
+          const info = (name) => {
+            try {
+              const st = statSync(join(process.cwd(), "gpu", name));
+              return { exists: st.isFile(), size: st.size, mtimeMs: st.mtimeMs };
+            } catch {
+              return { exists: false };
+            }
+          };
+          res.setHeader("Content-Type", MIME[".json"]);
+          res.setHeader("Cache-Control", "no-store");
+          return res.end(JSON.stringify({
+            arch: info("arch.ext4"),
+            omarchy: info("omarchy.img"),
+            ready: info(".omarchy-ready").exists,
+          }));
+        }
         let file = null;
-        if (url.pathname.startsWith("/unkernel/")) {
+        if (url.pathname === "/disk/omarchy.img") {
+          file = join(process.cwd(), "gpu/omarchy.img");
+        } else if (url.pathname.startsWith("/unkernel/")) {
           const rel = normalize(url.pathname.slice("/unkernel/".length));
           if (!rel.startsWith("..")) file = join(process.cwd(), "gpu/pkg/package/dist", rel);
         } else if (url.pathname.startsWith("/distros/")) {

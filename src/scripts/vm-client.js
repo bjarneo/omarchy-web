@@ -191,7 +191,6 @@ const pendingShots = new Map();
 let vm = null;
 let audio = null;
 let bootAbort = null;
-let cancelled = false;
 let shown = false;
 let rafId = 0;
 let eventDrivenGpu = false;
@@ -376,7 +375,7 @@ async function ensureServiceWorker() {
 
 // Direct chunked DiskBase fallback (zero Service Worker dependency — guarantees
 // omarchy.erofs never 404s even if SW is disabled, blocked, or hard-refreshed).
-function makeDirectChunkedDisk(manifest) {
+function makeDirectChunkedDisk(manifest, signal) {
   const { totalSize, chunkSize, chunks, etag } = manifest;
   const ver = etag ? `?v=${encodeURIComponent(String(etag).replace(/"/g, ""))}` : "";
   const base = new URL("./distros/", location.href);
@@ -394,10 +393,17 @@ function makeDirectChunkedDisk(manifest) {
       const url = new URL(chunks[idx] + ver, base).href;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const res = await fetch(url, { headers: { Range: `bytes=${relStart}-${relEnd}` } });
-          if (res.status === 206) return new Uint8Array(await res.arrayBuffer());
-          if (res.ok) return new Uint8Array(await res.arrayBuffer()).subarray(relStart, relEnd + 1);
-        } catch {}
+          const res = await fetch(url, { headers: { Range: `bytes=${relStart}-${relEnd}` }, signal });
+          if (res.status === 200 || res.status === 206) {
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            const part = res.status === 206 ? bytes : bytes.subarray(relStart, relEnd + 1);
+            if (part.byteLength !== relEnd - relStart + 1) throw new Error("Invalid chunk response length");
+            return part;
+          }
+          await res.body?.cancel();
+        } catch (err) {
+          if (signal?.aborted) throw err;
+        }
         await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
       }
       throw new Error(`Failed to fetch chunk ${chunks[idx]}`);
@@ -443,6 +449,8 @@ function makeDirectChunkedDisk(manifest) {
     size: totalSize,
     identity: `chunked-erofs ${etag || totalSize}`,
     async read(off, len) {
+      signal?.throwIfAborted();
+      if (len > CACHE_BLK) return fetchRange(off, off + len - 1);
       const firstBi = Math.floor(off / CACHE_BLK);
       const lastBi = Math.floor((off + len - 1) / CACHE_BLK);
       const blks = [];
@@ -672,12 +680,12 @@ function hasDesktopPixels() {
 
 function ensureGpuWorker(width, height) {
   if (gpuWorker) return gpuWorker;
-  const offscreen = canvas.transferControlToOffscreen();
-  canvasTransferred = true;
   const w = new Worker(new URL("./gpu-worker.js", location.href), {
     type: "module",
     name: "omarchy-gpu",
   });
+  const offscreen = canvas.transferControlToOffscreen();
+  canvasTransferred = true;
   w.onmessage = (ev) => {
     const m = ev.data;
     switch (m.t) {
@@ -698,9 +706,7 @@ function ensureGpuWorker(width, height) {
         };
         break;
       case "error":
-        gpuWorkerFailed = true;
-        workerGpuStatus = { ...workerGpuStatus, state: "failed", error: m.error };
-        log(`[host] gpu worker error: ${m.error}`);
+        failGpuWorker(m.error);
         break;
       case "first-frame":
         if (vm && !shown && !firstGpuFrameAt) {
@@ -739,8 +745,7 @@ function ensureGpuWorker(width, height) {
     }
   };
   w.onerror = (e) => {
-    gpuWorkerFailed = true;
-    log(`[host] gpu worker crashed: ${e.message || e}`);
+    failGpuWorker(e.message || String(e));
   };
   const virglUrl = new URL("./unkernel/virgl.mjs", location.href).href;
   w.postMessage(
@@ -756,6 +761,20 @@ function ensureGpuWorker(width, height) {
   );
   gpuWorker = w;
   return w;
+}
+
+function failGpuWorker(error) {
+  gpuWorkerFailed = true;
+  workerGpuStatus = { ...workerGpuStatus, state: "failed", error };
+  log(`[host] GPU worker failed: ${error}`);
+  if (!usingGpuWorker) return;
+  const activeVm = vm;
+  cleanupVm();
+  launcherEl.hidden = false;
+  bootOverlay.hidden = true;
+  disarmBoot();
+  showError(`The GPU worker failed: ${error}. Reload the page to try again.`);
+  activeVm?.stop({ code: 1, reason: "GPU worker failed" }).catch(() => {});
 }
 
 // ── Frame loop (GPU worker off-thread, event-driven 3D, or rAF 2D) ──
@@ -924,25 +943,23 @@ function updateClock() {
 // ── Boot & cancel sequence ─────────────────────────────────────────
 async function cancelBoot() {
   if (!bootAbort && !vm) return;
-  cancelled = true;
   log("boot cancelled by user");
   try { bootAbort?.abort("cancelled"); } catch {}
   const activeVm = vm;
   cleanupVm();
-  if (activeVm) {
-    try { await activeVm.stop({ code: 0, reason: "cancelled by user" }); } catch {}
-  }
   setState("idle", "Ready");
   launcherEl.hidden = false;
   bootOverlay.hidden = true;
   disarmBoot();
   showStatus("Boot cancelled.");
+  if (activeVm) {
+    try { await activeVm.stop({ code: 0, reason: "cancelled by user" }); } catch {}
+  }
 }
 
 async function boot() {
   if (vm || bootAbort) return;
   disarmBoot();
-  cancelled = false;
   launcherErr.hidden = true;
   showStatus("");
   launcherEl.hidden = true;
@@ -961,7 +978,9 @@ async function boot() {
   bootStartedAt = performance.now();
   lastFpsAt = bootStartedAt;
   frameCount = 0;
-  bootAbort = new AbortController();
+  const controller = new AbortController();
+  bootAbort = controller;
+  const isCurrentBoot = () => bootAbort === controller && !controller.signal.aborted;
 
   setState("booting", "Booting");
   setStep("kernel");
@@ -981,10 +1000,13 @@ async function boot() {
   workerFps = 0;
 
   try {
+    if (canvasTransferred && gpuWorkerFailed) {
+      throw new Error("The GPU worker is unavailable. Reload the page to reset the display.");
+    }
     audio = createAudioOut({
       log,
       onChange: (st) => {
-        btnAudio.setAttribute("aria-pressed", String(!audio?.muted && st !== "closed"));
+        if (isCurrentBoot()) btnAudio.setAttribute("aria-pressed", String(!audio?.muted && st !== "closed"));
       },
     });
 
@@ -996,7 +1018,7 @@ async function boot() {
       const erofsUrl = new URL("./distros/omarchy.erofs", location.href).href;
       let swServesErofs = false;
       try {
-        const probe = await fetch(erofsUrl, { method: "HEAD", signal: bootAbort.signal });
+        const probe = await fetch(erofsUrl, { method: "HEAD", signal: controller.signal });
         swServesErofs = probe.ok || probe.status === 206;
       } catch {}
 
@@ -1005,12 +1027,13 @@ async function boot() {
       } else {
         log("[host] service worker not intercepting virtual EROFS — using direct chunked reader");
         useWorker = false;
-        distroOpt = makeDirectChunkedDisk(imageSource.manifest);
+        distroOpt = makeDirectChunkedDisk(imageSource.manifest, controller.signal);
       }
     } else {
       distroOpt = new URL("./distros/arch.ext4", location.href).href;
     }
 
+    controller.signal.throwIfAborted();
     const effectiveCpus = useWorker ? cpus : 1;
     const disks = isErofs
       ? [{ kind: "data", template: "bundled", name: "omarchy-erofs-data" }]
@@ -1039,7 +1062,7 @@ async function boot() {
       cpus: effectiveCpus,
       memoryMiB,
       memoryFallbackMiB: [3072, 2048, 1536, 1024],
-      signal: bootAbort.signal,
+      signal: controller.signal,
       distro: distroOpt,
       disks,
       display: { width: displayW, height: displayH, dpi: 96 },
@@ -1047,7 +1070,7 @@ async function boot() {
       gpu: true,
       gl: glOpt,
       onProgress: (p) => {
-        if (cancelled) return;
+        if (!isCurrentBoot()) return;
         if (p.stage === "download" && p.loaded) {
           const delta = Math.max(0, p.loaded - lastKernelLoaded);
           lastKernelLoaded = p.loaded;
@@ -1063,10 +1086,10 @@ async function boot() {
           setProgress(35, "Kernel started — mounting Arch Linux ARM…");
         }
       },
-      log,
+      log: (message) => { if (isCurrentBoot()) log(message); },
     });
 
-    if (cancelled) {
+    if (!isCurrentBoot()) {
       await instance.stop({ code: 0, reason: "cancelled by user" }).catch(() => {});
       return;
     }
@@ -1099,11 +1122,11 @@ async function boot() {
 
     const decoder = new TextDecoder();
     vm.onOutput((b) => {
-      appendConsole(decoder.decode(b, { stream: true }));
+      if (vm === instance) appendConsole(decoder.decode(b, { stream: true }));
     });
 
     vm.exited.then((r) => {
-      if (cancelled) return;
+      if (vm !== instance) return;
       log(`guest exited: ${JSON.stringify(r)}`);
       cleanupVm();
       setState("idle", "Stopped");
@@ -1127,7 +1150,7 @@ async function boot() {
       rafId = requestAnimationFrame(paintOnce);
     }
   } catch (err) {
-    if (cancelled || bootAbort?.signal.aborted) return;
+    if (!isCurrentBoot()) return;
     log(`boot failed: ${err?.stack ?? err}`);
     cleanupVm();
     launcherEl.hidden = false;
@@ -1138,6 +1161,8 @@ async function boot() {
 }
 
 function cleanupVm() {
+  releaseAllGuestKeys();
+  bootAbort?.abort();
   if (usingGpuWorker && gpuWorker) {
     gpuWorker.postMessage({ t: "reset" });
   } else if (vm?.gl?.gpu) {
@@ -1168,7 +1193,6 @@ function cleanupVm() {
   shown = false;
   firstGpuFrameAt = 0;
   lastRevealProbeAt = 0;
-  releaseAllGuestKeys();
   setCaptured(false);
   setSuperSticky(false);
   focusHint.hidden = true;
@@ -1207,6 +1231,7 @@ let ctrlAltMappedKey = 0;
 let synthMetaKey = 0;
 const heldMetaSources = new Set();
 const downKeyMap = new Map();
+const heldPointerButtons = new Set();
 
 function updateSuperIndicator() {
   const held = heldMetaSources.size > 0 || synthMetaKey !== 0 || ctrlAltMappedKey !== 0;
@@ -1254,6 +1279,7 @@ function releaseAllGuestKeys() {
   ctrlAltMappedKey = 0;
   synthMetaKey = 0;
   vm?.evdev?.releaseAll();
+  heldPointerButtons.clear();
   updateSuperIndicator();
 }
 
@@ -1280,9 +1306,11 @@ function setSuperSticky(on) {
 
 function sendChord(codes) {
   if (!vm?.evdev) return;
-  for (const c of codes) vm.evdev.key(c, true);
+  const activeVm = vm;
+  for (const c of codes) activeVm.evdev.key(c, true);
   setTimeout(() => {
-    for (let i = codes.length - 1; i >= 0; i--) vm?.evdev?.key(codes[i], false);
+    if (vm !== activeVm) return;
+    for (let i = codes.length - 1; i >= 0; i--) activeVm.evdev.key(codes[i], false);
   }, 90);
   setCaptured(true);
 }
@@ -1312,7 +1340,7 @@ function mapCode(e) {
 function isTextControl(el) {
   if (!el) return false;
   const tag = el.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A" || el.isContentEditable;
 }
 
 function canCaptureKeys() {
@@ -1519,6 +1547,7 @@ let pendingPointer = null;
 let pointerRafId = 0;
 let lastPointerSentAt = 0;
 function flushPointerMove(force = false) {
+  if (force && pointerRafId) cancelAnimationFrame(pointerRafId);
   pointerRafId = 0;
   if (!pendingPointer || !vm?.evdev) return;
   const now = performance.now();
@@ -1556,13 +1585,24 @@ canvas.addEventListener("pointerdown", (e) => {
   pendingPointer = null;
   lastPointerSentAt = performance.now();
   vm?.evdev?.moveTo(...pointerPos(e));
-  vm?.evdev?.tabletButton(BTN[e.button] ?? BTN[0], true);
+  canvas.setPointerCapture(e.pointerId);
+  const button = BTN[e.button] ?? BTN[0];
+  heldPointerButtons.add(button);
+  vm?.evdev?.tabletButton(button, true);
 });
 canvas.addEventListener("pointerup", (e) => {
   if (!shown) return;
   flushPointerMove(true);
-  vm?.evdev?.tabletButton(BTN[e.button] ?? BTN[0], false);
+  const button = BTN[e.button] ?? BTN[0];
+  heldPointerButtons.delete(button);
+  vm?.evdev?.tabletButton(button, false);
 });
+function releaseGuestPointerButtons() {
+  for (const button of heldPointerButtons) vm?.evdev?.tabletButton(button, false);
+  heldPointerButtons.clear();
+}
+canvas.addEventListener("pointercancel", releaseGuestPointerButtons);
+canvas.addEventListener("lostpointercapture", releaseGuestPointerButtons);
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("wheel", (e) => {
   if (!shown || !vm?.evdev) return;
@@ -1597,10 +1637,13 @@ btnStop.addEventListener("click", async () => {
   if (!vm) return;
   if (!shown) return cancelBoot();
   setState("booting", "Shutting down");
+  const activeVm = vm;
   try {
-    await vm.sync({ timeout: 5000 });
-    await vm.stop({ code: 0, reason: "user poweroff" });
-  } catch {}
+    await activeVm.sync({ timeout: 5000 });
+  } catch (err) {
+    log(`disk sync failed: ${err?.message ?? err}`);
+  }
+  try { await activeVm.stop({ code: 0, reason: "user poweroff" }); } catch {}
 });
 
 btnAudio.addEventListener("click", () => {
@@ -1617,12 +1660,15 @@ function toggleConsole(open) {
   consoleDrawer.hidden = !next;
   btnConsole.setAttribute("aria-expanded", String(next));
   if (next) {
+    setCaptured(false);
     if (consoleDirty) {
       consoleDirty = false;
       consoleOut.textContent = consoleLines.join("\n");
     }
     consoleOut.scrollTop = consoleOut.scrollHeight;
     consoleInput.focus();
+  } else {
+    btnConsole.focus({ preventScroll: true });
   }
 }
 btnConsole.addEventListener("click", () => toggleConsole());
@@ -1713,10 +1759,15 @@ btnShot.addEventListener("click", async () => {
 if (params.get("debug") === "1") setInterval(() => window.shot("shot.png"), 10000);
 
 // ── Startup ────────────────────────────────────────────────────────
-const reloading = await ensureServiceWorker();
-if (!reloading) {
-  await runPreflight();
-  if (params.get("autoboot") === "1" && !bootBtn.disabled) {
-    boot();
+try {
+  const reloading = await ensureServiceWorker();
+  if (!reloading) {
+    await runPreflight();
+    if (params.get("autoboot") === "1" && !bootBtn.disabled) {
+      boot();
+    }
   }
+} catch (err) {
+  bootBtn.disabled = true;
+  showError(`Browser checks failed: ${err?.message ?? err}. Reload the page to try again.`);
 }
