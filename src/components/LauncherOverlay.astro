@@ -48,7 +48,7 @@
         Requires two clicks to prevent accidental downloads.
       </p>
 
-      <div class="inline-flex items-center gap-3 py-[5px] px-3.5 rounded-[7px] border border-[rgba(169,177,214,0.14)] bg-[rgba(18,20,30,0.82)] text-xs text-fg-muted" aria-label="Machine configuration">
+      <div class="inline-flex flex-wrap items-center justify-center gap-3 py-[5px] px-3.5 rounded-[7px] border border-[rgba(169,177,214,0.14)] bg-[rgba(18,20,30,0.82)] text-xs text-fg-muted" aria-label="Machine configuration">
         <label class="inline-flex items-center gap-[7px]">
           <span>CPUs</span>
           <select id="cfg-cpus" class="select-chevron appearance-none border-0 bg-transparent text-fg font-mono text-xs font-medium cursor-pointer py-0.5 pr-[18px] pl-[5px] rounded-[4px] hover:bg-[rgba(169,177,214,0.08)]">
@@ -67,6 +67,15 @@
             <option value="2048" class="bg-surface text-fg">2 GiB</option>
             <option value="3072" class="bg-surface text-fg">3 GiB</option>
             <option value="4096" selected class="bg-surface text-fg">4 GiB</option>
+          </select>
+        </label>
+        <span class="w-px h-3.5 bg-[rgba(169,177,214,0.14)]" aria-hidden="true"></span>
+        <label class="inline-flex items-center gap-[7px]" title="Lower resolution reduces GPU fillrate and upload load on older or software GPUs">
+          <span>Display</span>
+          <select id="cfg-res" class="select-chevron appearance-none border-0 bg-transparent text-fg font-mono text-xs font-medium cursor-pointer py-0.5 pr-[18px] pl-[5px] rounded-[4px] hover:bg-[rgba(169,177,214,0.08)]">
+            <option value="1280x720" selected class="bg-surface text-fg">720p</option>
+            <option value="1024x576" class="bg-surface text-fg">576p</option>
+            <option value="960x540" class="bg-surface text-fg">540p</option>
           </select>
         </label>
       </div>

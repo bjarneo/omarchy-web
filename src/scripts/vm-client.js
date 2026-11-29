@@ -3,23 +3,37 @@
 const unkernelUrl = new URL("./unkernel/web.mjs", location.href).href;
 const { BaseDisk, checkSupport, createAudioOut, createKernel, domCodeToLinux } = await import(/* @vite-ignore */ unkernelUrl);
 
-const W = 1280;
-const H = 720;
+let displayW = 1280;
+let displayH = 720;
 const params = new URLSearchParams(location.search);
 
 const appEl = document.querySelector(".app");
 const displayFrame = document.getElementById("display-frame");
 const canvas = document.getElementById("screen");
-const ctx = canvas.getContext("2d", { alpha: false });
+let ctx = null;
 
-// Dedicated tiny offscreen canvas for reveal probing so getImageData is NEVER
-// called on #screen (preserves hardware GPU-to-GPU ImageBitmap compositing).
+// Lazily initialized only in main-thread fallback mode (never before transferControlToOffscreen).
 const PROBE_W = 32;
 const PROBE_H = 18;
-const probeCanvas = typeof OffscreenCanvas !== "undefined"
-  ? new OffscreenCanvas(PROBE_W, PROBE_H)
-  : Object.assign(document.createElement("canvas"), { width: PROBE_W, height: PROBE_H });
-const probeCtx = probeCanvas.getContext("2d", { willReadFrequently: true, alpha: false });
+let probeCanvas = null;
+let probeCtx = null;
+
+function ensureMainCtx() {
+  if (!ctx) {
+    ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) || canvas.getContext("2d", { alpha: false });
+  }
+  return ctx;
+}
+
+function ensureProbeCtx() {
+  if (!probeCtx) {
+    probeCanvas = typeof OffscreenCanvas !== "undefined"
+      ? new OffscreenCanvas(PROBE_W, PROBE_H)
+      : Object.assign(document.createElement("canvas"), { width: PROBE_W, height: PROBE_H });
+    probeCtx = probeCanvas.getContext("2d", { willReadFrequently: true, alpha: false });
+  }
+  return probeCtx;
+}
 
 const stateLabel = document.getElementById("state-label");
 const launcherEl = document.getElementById("launcher");
@@ -32,6 +46,7 @@ const disarmBtn = document.getElementById("btn-disarm");
 const armHint = document.getElementById("arm-hint");
 const cfgCpus = document.getElementById("cfg-cpus");
 const cfgMem = document.getElementById("cfg-mem");
+const cfgRes = document.getElementById("cfg-res");
 
 const bootOverlay = document.getElementById("boot-overlay");
 const bootStageText = document.getElementById("boot-stage-text");
@@ -64,8 +79,18 @@ const telGpu = document.getElementById("tel-gpu");
 const telRes = document.getElementById("tel-res");
 const telUptime = document.getElementById("tel-uptime");
 
-function pickDefaultCpus() {
+function pickDefaultCpus(gpuTier = "high") {
   const hc = navigator.hardwareConcurrency || 4;
+  if (gpuTier === "software") {
+    if (hc >= 16) return "6";
+    if (hc >= 8) return "4";
+    return "2";
+  }
+  if (gpuTier === "low") {
+    if (hc >= 12) return "6";
+    if (hc >= 6) return "4";
+    return "2";
+  }
   if (hc >= 12) return "8";
   if (hc >= 8) return "6";
   if (hc >= 4) return "4";
@@ -80,12 +105,33 @@ function pickDefaultMem() {
   return "4096";
 }
 
+function pickDefaultRes(gpuTier = "high") {
+  if (gpuTier === "software" || gpuTier === "none") return "960x540";
+  if (gpuTier === "low") return "1024x576";
+  return "1280x720";
+}
+
+function parseRes(val) {
+  const m = /^(\d{3,4})x(\d{3,4})$/.exec(String(val || "").trim());
+  if (!m) return [1280, 720];
+  return [
+    Math.max(640, Math.min(1920, Number(m[1]))),
+    Math.max(360, Math.min(1080, Number(m[2]))),
+  ];
+}
+
 function setSelectValue(sel, val) {
   if (!sel || !val) return;
   if (![...sel.options].some((o) => o.value === val)) {
     const opt = document.createElement("option");
     opt.value = val;
-    opt.textContent = sel === cfgCpus ? `${val} vCPU` : `${(Number(val) / 1024).toFixed(Number(val) % 1024 === 0 ? 0 : 1)} GiB`;
+    if (sel === cfgCpus) {
+      opt.textContent = `${val} vCPU`;
+    } else if (sel === cfgMem) {
+      opt.textContent = `${(Number(val) / 1024).toFixed(Number(val) % 1024 === 0 ? 0 : 1)} GiB`;
+    } else {
+      opt.textContent = val;
+    }
     opt.className = "bg-surface text-fg";
     sel.add(opt);
   }
@@ -94,6 +140,53 @@ function setSelectValue(sel, val) {
 
 setSelectValue(cfgCpus, params.get("cpus") || pickDefaultCpus());
 setSelectValue(cfgMem, params.get("mem") || pickDefaultMem());
+if (params.get("res")) setSelectValue(cfgRes, params.get("res"));
+
+let gpuProfile = {
+  hasGl2: false,
+  tier: "high",
+  renderer: "",
+  maxTex: 0,
+  canWorkerGpu: false,
+};
+
+let gpuWorker = null;
+let gpuWorkerReady = false;
+let gpuWorkerFailed = false;
+let usingGpuWorker = false;
+let canvasTransferred = false;
+let workerFps = 0;
+let gpuCostMs = 0;
+let lastParkedMs = 0;
+let lastParkedPresents = 0;
+let workerGpuStats = {
+  commands: 0,
+  fenced: 0,
+  parks: 0,
+  parkedMs: 0,
+  presents: 0,
+  reads: 0,
+  images: 0,
+  errors: 0,
+  glErrors: 0,
+  lastError: "",
+  contextLost: false,
+  losses: 0,
+  renewals: 0,
+};
+let workerGpuStatus = {
+  state: "idle",
+  eager: true,
+  loadMs: null,
+  error: null,
+  what: null,
+  webgl: null,
+  losses: 0,
+  renewals: 0,
+};
+let workerScanout = null;
+let nextShotId = 1;
+const pendingShots = new Map();
 
 let vm = null;
 let audio = null;
@@ -402,6 +495,63 @@ function armBoot() {
 let disksReady = false;
 let browserReady = false;
 
+function detectGpuProfile() {
+  const isMobile = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  let hasGl2 = false;
+  let renderer = "";
+  let maxTex = 0;
+  let hasFastGl2 = false;
+  try {
+    const oc = new OffscreenCanvas(1, 1);
+    const gl = oc.getContext("webgl2", { powerPreference: "high-performance" });
+    if (gl) {
+      hasGl2 = true;
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      renderer = String(dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || "");
+      maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+    if (hasGl2) {
+      const fastGl = new OffscreenCanvas(1, 1).getContext("webgl2", {
+        powerPreference: "high-performance",
+        failIfMajorPerformanceCaveat: true,
+      });
+      if (fastGl) {
+        hasFastGl2 = true;
+        fastGl.getExtension("WEBGL_lose_context")?.loseContext();
+      }
+    }
+  } catch {}
+
+  const forcedTier = params.get("gpu");
+  let tier = "high";
+  if (!hasGl2) {
+    tier = "none";
+  } else if (
+    !hasFastGl2 ||
+    /swiftshader|llvmpipe|lavapipe|softpipe|software|basic render|warp|subzero|mesa offscreen/i.test(renderer)
+  ) {
+    tier = "software";
+  } else if (
+    isMobile ||
+    (maxTex > 0 && maxTex < 8192) ||
+    /intel.*(hd graphics|uhd graphics (6\d\d|g1)|bay trail|braswell|cherry|gemini|jasper|apollo)|mali-|adreno|powervr|radeon.*(vega [236]|r[2345]\b)|geforce (gt |mx|8\d\d|9\d\d)/i.test(renderer)
+  ) {
+    tier = "low";
+  }
+  if (forcedTier === "high" || forcedTier === "low" || forcedTier === "software") {
+    tier = forcedTier;
+  }
+
+  const canWorkerGpu =
+    hasGl2 &&
+    typeof Worker === "function" &&
+    typeof canvas.transferControlToOffscreen === "function" &&
+    params.get("gpuworker") !== "0";
+
+  return { hasGl2, tier, renderer, maxTex, canWorkerGpu };
+}
+
 async function runPreflight() {
   const pfJspi = document.getElementById("pf-jspi");
   const pfCoi = document.getElementById("pf-coi");
@@ -416,12 +566,28 @@ async function runPreflight() {
   pfCoi.dataset.ok = crossOriginIsolated ? "true" : "warn";
   pfCoi.textContent = crossOriginIsolated ? "SMP Workers" : "Single-thread";
 
-  let hasGl2 = false;
-  try {
-    hasGl2 = !!new OffscreenCanvas(1, 1).getContext("webgl2");
-  } catch {}
-  pfGl.dataset.ok = hasGl2 ? "true" : "warn";
-  pfGl.textContent = hasGl2 ? "WebGL2 virgl" : "2D fallback";
+  gpuProfile = detectGpuProfile();
+  appEl.dataset.gpuTier = gpuProfile.tier;
+  if (!params.get("cpus")) setSelectValue(cfgCpus, pickDefaultCpus(gpuProfile.tier));
+  if (!params.get("res")) setSelectValue(cfgRes, pickDefaultRes(gpuProfile.tier));
+  const [initW, initH] = parseRes(cfgRes?.value);
+  displayW = initW;
+  displayH = initH;
+  telRes.textContent = `${displayW}×${displayH}`;
+
+  if (gpuProfile.hasGl2) {
+    pfGl.dataset.ok = gpuProfile.tier === "software" ? "warn" : "true";
+    if (gpuProfile.tier === "software") {
+      pfGl.textContent = "WebGL2 · Software";
+    } else if (gpuProfile.canWorkerGpu && crossOriginIsolated) {
+      pfGl.textContent = "WebGL2 · Worker";
+    } else {
+      pfGl.textContent = "WebGL2 virgl";
+    }
+  } else {
+    pfGl.dataset.ok = "warn";
+    pfGl.textContent = "2D fallback";
+  }
 
   browserReady = sup.ok;
   if (!sup.ok) {
@@ -488,10 +654,11 @@ async function runPreflight() {
 // tiny offscreen downsample so #screen never incurs a GPU->CPU getImageData readback,
 // and a lone centered pointer or warning banner cannot falsely trigger reveal.
 function hasDesktopPixels() {
-  if (!probeCtx) return true;
+  const pCtx = ensureProbeCtx();
+  if (!pCtx) return true;
   try {
-    probeCtx.drawImage(canvas, 0, 0, PROBE_W, PROBE_H);
-    const data = probeCtx.getImageData(0, 0, PROBE_W, PROBE_H).data;
+    pCtx.drawImage(canvas, 0, 0, PROBE_W, PROBE_H);
+    const data = pCtx.getImageData(0, 0, PROBE_W, PROBE_H).data;
     let lit = 0;
     for (let i = 0; i < data.length; i += 4) {
       if (data[i] + data[i + 1] + data[i + 2] > 28) lit++;
@@ -503,12 +670,109 @@ function hasDesktopPixels() {
   }
 }
 
-// ── Frame loop (event-driven for 3D virgl, rAF fallback for 2D) ───
+function ensureGpuWorker(width, height) {
+  if (gpuWorker) return gpuWorker;
+  const offscreen = canvas.transferControlToOffscreen();
+  canvasTransferred = true;
+  const w = new Worker(new URL("./gpu-worker.js", location.href), {
+    type: "module",
+    name: "omarchy-gpu",
+  });
+  w.onmessage = (ev) => {
+    const m = ev.data;
+    switch (m.t) {
+      case "log":
+        log(m.msg);
+        break;
+      case "ready":
+        gpuWorkerReady = true;
+        workerGpuStatus = {
+          state: "ready",
+          eager: true,
+          loadMs: m.loadMs,
+          error: null,
+          what: m.what,
+          webgl: m.webgl,
+          losses: 0,
+          renewals: 0,
+        };
+        break;
+      case "error":
+        gpuWorkerFailed = true;
+        workerGpuStatus = { ...workerGpuStatus, state: "failed", error: m.error };
+        log(`[host] gpu worker error: ${m.error}`);
+        break;
+      case "first-frame":
+        if (vm && !shown && !firstGpuFrameAt) {
+          onFirstGpuFrame("virtio-gpu 3D (worker)", performance.now());
+        }
+        break;
+      case "desktop-live":
+        if (vm && !shown) {
+          markDisplayLive("virtio-gpu 3D (worker)");
+        }
+        break;
+      case "resize":
+        displayW = m.width;
+        displayH = m.height;
+        telRes.textContent = `${m.width}×${m.height}`;
+        updateCanvasRect();
+        break;
+      case "stats":
+        workerFps = m.fps;
+        if (typeof m.gpuCostMs === "number") gpuCostMs = m.gpuCostMs;
+        if (m.stats) workerGpuStats = m.stats;
+        if (m.status) workerGpuStatus = m.status;
+        workerScanout = m.scanout ?? null;
+        if (shown && usingGpuWorker) {
+          setGpuLabel(`${renderMode} · ${workerFps} fps`);
+        }
+        break;
+      case "shot-reply": {
+        const resolve = pendingShots.get(m.id);
+        if (resolve) {
+          pendingShots.delete(m.id);
+          resolve(m.blob ?? null);
+        }
+        break;
+      }
+    }
+  };
+  w.onerror = (e) => {
+    gpuWorkerFailed = true;
+    log(`[host] gpu worker crashed: ${e.message || e}`);
+  };
+  const virglUrl = new URL("./unkernel/virgl.mjs", location.href).href;
+  w.postMessage(
+    {
+      t: "init",
+      canvas: offscreen,
+      virglUrl,
+      width,
+      height,
+      gpuTier: gpuProfile.tier,
+    },
+    [offscreen],
+  );
+  gpuWorker = w;
+  return w;
+}
+
+// ── Frame loop (GPU worker off-thread, event-driven 3D, or rAF 2D) ──
 function setGpuLabel(text) {
   if (text !== lastRenderedGpu) {
     lastRenderedGpu = text;
     telGpu.textContent = text;
   }
+}
+
+function onFirstGpuFrame(mode, now) {
+  firstGpuFrameAt = now;
+  renderMode = mode;
+  setGpuLabel(mode);
+  setStep("desktop");
+  setProgress(95, "Starting Quickshell bar & Tokyo Night desktop…");
+  log(`first GPU frame (${mode}) after ${((now - bootStartedAt) / 1000).toFixed(1)}s — waiting for desktop shell`);
 }
 
 function markDisplayLive(mode) {
@@ -524,6 +788,9 @@ function markDisplayLive(mode) {
   btnAudio.hidden = false;
   focusHint.hidden = true;
   setCaptured(true);
+  if (usingGpuWorker && gpuWorker) {
+    gpuWorker.postMessage({ t: "reveal-done" });
+  }
   // Switch clock cadence from 100ms (boot stopwatch) to 1000ms (uptime + fps)
   clearInterval(timerId);
   timerId = setInterval(updateClock, 1000);
@@ -534,12 +801,16 @@ function markDisplayLive(mode) {
 function maybeRevealDesktop(mode, now) {
   if (shown) return;
   if (!firstGpuFrameAt) {
-    firstGpuFrameAt = now;
-    renderMode = mode;
-    setGpuLabel(mode);
-    setStep("desktop");
-    setProgress(95, "Starting Quickshell bar & Tokyo Night desktop…");
-    log(`first GPU frame (${mode}) after ${((now - bootStartedAt) / 1000).toFixed(1)}s — waiting for desktop shell`);
+    onFirstGpuFrame(mode, now);
+  }
+  if (usingGpuWorker) {
+    const waitedMs = now - firstGpuFrameAt;
+    if (waitedMs > 45000) {
+      markDisplayLive(mode);
+    } else if (waitedMs > 3000 && bootProgressPct < 99) {
+      setProgress(Math.min(99, 95 + Math.floor(waitedMs / 5000)));
+    }
+    return;
   }
   if (now - lastRevealProbeAt >= 250) {
     lastRevealProbeAt = now;
@@ -552,13 +823,28 @@ function maybeRevealDesktop(mode, now) {
   }
 }
 
+function recordMainFrameTiming() {
+  const st = vm?.gl?.stats?.gpu;
+  if (!st) return;
+  const dPres = st.presents - lastParkedPresents;
+  if (dPres > 0) {
+    const dPark = Math.max(0, st.parkedMs - lastParkedMs);
+    const perFrame = dPark / dPres;
+    gpuCostMs = gpuCostMs * 0.7 + perFrame * 0.3;
+    lastParkedMs = st.parkedMs;
+    lastParkedPresents = st.presents;
+  }
+}
+
 function paintOnce(now) {
   rafId = 0;
-  if (!vm) return;
+  if (!vm || usingGpuWorker) return;
+  const mainCtx = ensureMainCtx();
   const gpu = vm.gl?.gpu;
-  const g = gpu?.drawFrame(ctx);
+  const g = gpu?.drawFrame(mainCtx);
   if (g === true) {
     frameCount++;
+    recordMainFrameTiming();
     maybeRevealDesktop("virtio-gpu 3D (virgl)", now);
   } else if (g === null) {
     const f = vm.frame?.();
@@ -569,7 +855,7 @@ function paintOnce(now) {
         telRes.textContent = `${f.width}×${f.height}`;
         updateCanvasRect();
       }
-      ctx.putImageData(new ImageData(f.data, f.width, f.height), 0, 0);
+      mainCtx.putImageData(new ImageData(f.data, f.width, f.height), 0, 0);
       frameCount++;
       maybeRevealDesktop("framebuffer 2D", now);
     }
@@ -584,13 +870,14 @@ function paintOnce(now) {
 }
 
 function scheduleGpuPaint() {
-  if (!vm) return;
+  if (!vm || usingGpuWorker) return;
   // Once the desktop is live, blit immediately on GPU frame presentation (~0.03ms)
   // instead of waiting up to 16.7ms for the next requestAnimationFrame tick!
   if (shown && eventDrivenGpu) {
-    const g = vm.gl?.gpu?.drawFrame(ctx);
+    const g = vm.gl?.gpu?.drawFrame(ensureMainCtx());
     if (g === true) {
       frameCount++;
+      recordMainFrameTiming();
       return;
     }
     if (g === false) return;
@@ -610,7 +897,7 @@ function updateClock() {
       lastRenderedUptime = up;
       telUptime.textContent = up;
     }
-    if (now - lastFpsAt >= 900) {
+    if (!usingGpuWorker && now - lastFpsAt >= 900) {
       setGpuLabel(`${renderMode} · ${frameCount} fps`);
       frameCount = 0;
       lastFpsAt = now;
@@ -684,12 +971,20 @@ async function boot() {
   const worker = params.get("worker") !== "0" && crossOriginIsolated;
   const cpus = worker ? Number(cfgCpus.value || 8) : 1;
   const memoryMiB = Number(cfgMem.value || 4096);
+  const [reqW, reqH] = parseRes(cfgRes?.value);
+  displayW = reqW;
+  displayH = reqH;
+  telRes.textContent = `${displayW}×${displayH}`;
+  gpuCostMs = 0;
+  lastParkedMs = 0;
+  lastParkedPresents = 0;
+  workerFps = 0;
 
   try {
     audio = createAudioOut({
       log,
       onChange: (st) => {
-        btnAudio.setAttribute("aria-pressed", String(!audio.muted && st !== "closed"));
+        btnAudio.setAttribute("aria-pressed", String(!audio?.muted && st !== "closed"));
       },
     });
 
@@ -721,6 +1016,23 @@ async function boot() {
       ? [{ kind: "data", template: "bundled", name: "omarchy-erofs-data" }]
       : [{ kind: "http", url: new URL("./disk/omarchy.img", location.href).href, persist: "omarchy-web-v2" }];
 
+    // Route WebGL2 virgl through a dedicated GPU Worker when Worker mode + OffscreenCanvas are available.
+    usingGpuWorker = !!(useWorker && gpuProfile.canWorkerGpu && !gpuWorkerFailed && !ctx);
+    let glOpt = { forwarder: false, eager: true };
+    if (usingGpuWorker) {
+      const gw = ensureGpuWorker(displayW, displayH);
+      const gpuChan = new MessageChannel();
+      gw.postMessage(
+        { t: "attach", port: gpuChan.port1, width: displayW, height: displayH, gpuTier: gpuProfile.tier },
+        [gpuChan.port1],
+      );
+      glOpt = { forwarder: false, eager: true, gpuPort: gpuChan.port2 };
+    } else if (!canvasTransferred) {
+      canvas.width = displayW;
+      canvas.height = displayH;
+      ensureMainCtx();
+    }
+
     let lastKernelLoaded = 0;
     const instance = await createKernel({
       worker: useWorker,
@@ -730,10 +1042,10 @@ async function boot() {
       signal: bootAbort.signal,
       distro: distroOpt,
       disks,
-      display: { width: W, height: H, dpi: 96 },
+      display: { width: displayW, height: displayH, dpi: 96 },
       sound: audio,
       gpu: true,
-      gl: { forwarder: false, eager: true },
+      gl: glOpt,
       onProgress: (p) => {
         if (cancelled) return;
         if (p.stage === "download" && p.loaded) {
@@ -759,6 +1071,22 @@ async function boot() {
       return;
     }
 
+    if (usingGpuWorker && !instance.gl) {
+      Object.defineProperty(instance, "gl", {
+        configurable: true,
+        get() {
+          return {
+            get status() { return { ...workerGpuStatus }; },
+            get stats() { return { streams: 0, clients: 0, opened: 0, gpu: { ...workerGpuStats } }; },
+            gpu: {
+              get scanout() { return workerScanout ? { ...workerScanout } : null; },
+              get stats() { return { ...workerGpuStats }; },
+            },
+          };
+        },
+      });
+    }
+
     vm = instance;
     window.vm = vm;
     btnStop.hidden = false;
@@ -766,8 +1094,8 @@ async function boot() {
     btnAudio.hidden = false;
 
     // Pre-warm virgl.mjs + virgl.wasm + WebGL2 context in parallel while Linux boots
-    // so Hyprland hits a warm renderer with zero 300ms stall on first GL call!
-    vm.gl?.load?.().catch(() => {});
+    // when running on the main-thread fallback path.
+    if (!usingGpuWorker) vm.gl?.load?.().catch(() => {});
 
     const decoder = new TextDecoder();
     vm.onOutput((b) => {
@@ -788,7 +1116,9 @@ async function boot() {
     });
 
     // Event-driven 3D frame scheduling: zero idle rAF callbacks when screen is static!
-    if (vm.gl?.gpu) {
+    if (usingGpuWorker) {
+      eventDrivenGpu = true;
+    } else if (vm.gl?.gpu) {
       eventDrivenGpu = true;
       vm.gl.gpu.onFrame = scheduleGpuPaint;
       scheduleGpuPaint();
@@ -808,7 +1138,13 @@ async function boot() {
 }
 
 function cleanupVm() {
-  if (vm?.gl?.gpu) vm.gl.gpu.onFrame = undefined;
+  if (usingGpuWorker && gpuWorker) {
+    gpuWorker.postMessage({ t: "reset" });
+  } else if (vm?.gl?.gpu) {
+    vm.gl.gpu.onFrame = undefined;
+  }
+  for (const resolve of pendingShots.values()) resolve(null);
+  pendingShots.clear();
   cancelAnimationFrame(rafId);
   cancelAnimationFrame(consoleRafId);
   cancelAnimationFrame(pointerRafId);
@@ -818,6 +1154,12 @@ function cleanupVm() {
   pointerRafId = 0;
   pendingPointer = null;
   lastPointerSentAt = 0;
+  gpuCostMs = 0;
+  lastParkedMs = 0;
+  lastParkedPresents = 0;
+  workerFps = 0;
+  workerScanout = null;
+  usingGpuWorker = false;
   eventDrivenGpu = false;
   timerId = 0;
   bootAbort = null;
@@ -1166,18 +1508,27 @@ const pointerPos = (e) => {
   ];
 };
 
-// Leading-edge + frame-coalesced pointer motion: delivers initial movement with
-// 0ms input lag while coalescing >160Hz polling bursts so guest evdev never floods.
-const POINTER_MIN_INTERVAL_MS = 6;
+// Adaptive leading-edge + frame-coalesced pointer motion: delivers the initial
+// movement with 0ms latency while pacing continuous motion only when the GPU is
+// actually backpressured, so fast GPUs stay at 60fps and slow GPUs never backlog.
+function pointerIntervalMs() {
+  if (gpuCostMs < 14) return 6;
+  return Math.min(28, Math.max(8, Math.round(gpuCostMs * 0.85)));
+}
 let pendingPointer = null;
 let pointerRafId = 0;
 let lastPointerSentAt = 0;
-function flushPointerMove() {
+function flushPointerMove(force = false) {
   pointerRafId = 0;
   if (!pendingPointer || !vm?.evdev) return;
+  const now = performance.now();
+  if (!force && gpuCostMs >= 14 && now - lastPointerSentAt < pointerIntervalMs()) {
+    pointerRafId = requestAnimationFrame(() => flushPointerMove(false));
+    return;
+  }
   const [x, y] = pendingPointer;
   pendingPointer = null;
-  lastPointerSentAt = performance.now();
+  lastPointerSentAt = now;
   vm.evdev.moveTo(x, y);
 }
 
@@ -1185,13 +1536,13 @@ canvas.addEventListener("pointermove", (e) => {
   if (!shown || !vm?.evdev) return;
   const pos = pointerPos(e);
   const now = performance.now();
-  if (!pointerRafId && now - lastPointerSentAt >= POINTER_MIN_INTERVAL_MS) {
+  if (!pointerRafId && now - lastPointerSentAt >= pointerIntervalMs()) {
     lastPointerSentAt = now;
     vm.evdev.moveTo(pos[0], pos[1]);
     return;
   }
   pendingPointer = pos;
-  if (!pointerRafId) pointerRafId = requestAnimationFrame(flushPointerMove);
+  if (!pointerRafId) pointerRafId = requestAnimationFrame(() => flushPointerMove(false));
 }, { passive: true });
 
 canvas.addEventListener("pointerdown", (e) => {
@@ -1203,18 +1554,19 @@ canvas.addEventListener("pointerdown", (e) => {
     pointerRafId = 0;
   }
   pendingPointer = null;
+  lastPointerSentAt = performance.now();
   vm?.evdev?.moveTo(...pointerPos(e));
   vm?.evdev?.tabletButton(BTN[e.button] ?? BTN[0], true);
 });
 canvas.addEventListener("pointerup", (e) => {
   if (!shown) return;
-  flushPointerMove();
+  flushPointerMove(true);
   vm?.evdev?.tabletButton(BTN[e.button] ?? BTN[0], false);
 });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("wheel", (e) => {
   if (!shown || !vm?.evdev) return;
-  flushPointerMove();
+  flushPointerMove(true);
   vm.evdev.tabletWheel(e.deltaY < 0 ? 1 : -1);
   e.preventDefault();
 }, { passive: false });
@@ -1303,27 +1655,58 @@ btnFullscreen.addEventListener("click", async () => {
   }
 });
 
-window.shot = (name = "shot.png") => new Promise((resolve) => {
-  canvas.toBlob(async (b) => {
-    if (!b) return resolve(false);
-    if (IS_LOCAL_DEV) {
-      await fetch(`./shot?name=${encodeURIComponent(name)}`, { method: "POST", body: b }).catch(() => {});
-    }
-    resolve(true);
-  });
+cfgRes?.addEventListener("change", () => {
+  const [w, h] = parseRes(cfgRes.value);
+  displayW = w;
+  displayH = h;
+  telRes.textContent = `${w}×${h}`;
 });
+
+function captureScreenBlob() {
+  if (usingGpuWorker && gpuWorker) {
+    return new Promise((resolve) => {
+      const id = nextShotId++;
+      const timer = setTimeout(() => {
+        if (pendingShots.delete(id)) resolve(null);
+      }, 3000);
+      pendingShots.set(id, (blob) => {
+        clearTimeout(timer);
+        resolve(blob);
+      });
+      gpuWorker.postMessage({ t: "shot", id });
+    });
+  }
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((b) => resolve(b || null));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+window.shot = async (name = "shot.png") => {
+  const b = await captureScreenBlob();
+  if (!b) return false;
+  if (IS_LOCAL_DEV) {
+    await fetch(`./shot?name=${encodeURIComponent(name)}`, { method: "POST", body: b }).catch(() => {});
+  }
+  return true;
+};
 
 btnShot.addEventListener("click", async () => {
   btnShot.blur();
-  await window.shot("manual-shot.png");
-  canvas.toBlob((b) => {
-    if (!b) return;
+  const b = await captureScreenBlob();
+  if (b) {
+    if (IS_LOCAL_DEV) {
+      await fetch("./shot?name=manual-shot.png", { method: "POST", body: b }).catch(() => {});
+    }
     const a = document.createElement("a");
     a.href = URL.createObjectURL(b);
     a.download = `omarchy-${Date.now()}.png`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
+  }
   if (shown) setCaptured(true);
 });
 

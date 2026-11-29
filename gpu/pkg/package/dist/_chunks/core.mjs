@@ -6045,7 +6045,7 @@ var VirglGpuBackend = class {
 				cmd: out,
 				data
 			};
-			if (!fenced || !this.#tail && this.#postedXfers < 4 && this.#postedBytes + p.len <= 8388608) {
+			if (!fenced || !this.#tail && this.#postedXfers < 64 && this.#postedBytes + p.len <= 8388608) {
 				if (fenced) {
 					o.setUint32(4, dv.getUint32(4, true) & ~FLAG_FENCE, true);
 					this.#postedXfers++;
@@ -6179,6 +6179,7 @@ var GpuRenderer = class {
 	#polling = false;
 	#rounds = 0;
 	#wake = null;
+	#emaParkMs = 0;
 	constructor(load, opts = {}) {
 		this.#load = load;
 		this.#renew = opts.renew;
@@ -6672,19 +6673,26 @@ var GpuRenderer = class {
 		return (this.#core.gpu.fencesDone() - seq | 0) >= 0 || (this.#floor - seq | 0) >= 0;
 	}
 	#later() {
-		if (this.#rounds++ < 16) {
+		const fastRounds = this.#emaParkMs >= 4 ? 1 : 2;
+		if (this.#rounds++ < fastRounds) {
 			if (!this.#wake) {
 				const ch = new MessageChannel();
 				ch.port1.onmessage = () => this.#poll();
 				this.#wake = ch.port2;
 			}
 			this.#wake.postMessage(0);
-		} else setTimeout(() => this.#poll(), 1);
+		} else {
+			const delay = this.#emaParkMs >= 4 ? Math.min(6, Math.max(2, Math.round(this.#emaParkMs * .25))) : 1;
+			setTimeout(() => this.#poll(), delay);
+		}
 	}
 	#poll() {
+		const now = performance.now();
 		while (this.#waits.length && this.#done(this.#waits[0].need)) {
 			const w = this.#waits.shift();
-			this.stats.parkedMs += performance.now() - w.since;
+			const dt = now - w.since;
+			this.stats.parkedMs += dt;
+			this.#emaParkMs = this.#emaParkMs ? this.#emaParkMs * .8 + dt * .2 : dt;
 			w.resolve();
 		}
 		this.#polling = this.#waits.length > 0;
@@ -21397,6 +21405,7 @@ async function createKernelInWorker(platform, opts, progress, gpu) {
 		const [disks, diskTransfer] = toWorkerDisks(opts.disks ?? [], platform);
 		const distro = opts.distro === void 0 ? void 0 : toWorkerDisks([typeof opts.distro === "string" || opts.distro instanceof URL ? distroSpecOf(opts.distro, platform.distroSpec) : readOnlySpec(opts.distro)], platform)[0][0];
 		const [restore, restoreTransfer] = toWorkerRestore(opts.restore, !!opts.transferRestore);
+		const gpuPort = opts.gl && typeof opts.gl === "object" ? opts.gl.gpuPort : void 0;
 		spec = {
 			kernel,
 			initrd,
@@ -21420,7 +21429,8 @@ async function createKernelInWorker(platform, opts, progress, gpu) {
 			} : false,
 			vsock: !!(opts.vsock ?? true),
 			shm: !!opts.shm,
-			gpu: gpu ? "virgl" : !!opts.gpu,
+			gpu: gpu || gpuPort ? "virgl" : !!opts.gpu,
+			...gpuPort && { gpuPort },
 			shared,
 			console: consoleRing,
 			restore,
@@ -21430,7 +21440,8 @@ async function createKernelInWorker(platform, opts, progress, gpu) {
 			...kernelTransfer,
 			...initrdTransfer,
 			...diskTransfer,
-			...restoreTransfer
+			...restoreTransfer,
+			...gpuPort ? [gpuPort] : []
 		];
 	} catch (e) {
 		vm.abandon(e?.message ?? String(e));
@@ -21732,7 +21743,8 @@ async function createKernelOn(platform, opts = {}) {
 	if (savedMounts?.mounts.length && (opts.worker || raw)) throw new BootError("boot", `snapshot: it has host file systems (${savedMounts.mounts.map((m) => m.path).join(", ")}), which resume inline only (not in worker mode or with vsock.raw)`);
 	const mountsWhy = opts.restore && snapshotMountMismatch(savedMounts, mounts);
 	if (mountsWhy) throw new BootError("boot", `snapshot: ${mountsWhy}`);
-	const glPrep = prepareGl(opts.gl, !!opts.gpu, !!vopt && !raw, platform.glModule?.(), opts.log ?? ((m) => console.error(m)), !!opts.restore);
+	const hasGpuPort = !!(opts.worker && opts.gl && typeof opts.gl === "object" && opts.gl.gpuPort);
+	const glPrep = hasGpuPort ? void 0 : prepareGl(opts.gl, !!opts.gpu, !!vopt && !raw, platform.glModule?.(), opts.log ?? ((m) => console.error(m)), !!opts.restore);
 	const vkPrep = prepareVk(opts.vk, !!vopt && !raw, platform.vk?.(), opts.log ?? ((m) => console.error(m)));
 	const vaPrep = prepareVa(opts.va, !!vopt && !raw, opts.log ?? ((m) => console.error(m)));
 	if (opts.worker) {

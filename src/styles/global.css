@@ -78,6 +78,11 @@
   cursor: none;
 }
 
+#screen {
+  contain: strict;
+  transform: translateZ(0);
+}
+
 .stage-wrap {
   background:
     radial-gradient(ellipse 80% 70% at 50% 45%, rgba(122, 162, 247, 0.05), transparent 70%),
@@ -91,6 +96,14 @@
 .display-frame.captured {
   border-color: rgba(122, 162, 247, 0.55);
   box-shadow: 0 32px 90px -24px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(122, 162, 247, 0.25);
+}
+.app[data-gpu-tier="low"][data-state="running"] .stage-wrap,
+.app[data-gpu-tier="software"][data-state="running"] .stage-wrap {
+  background: var(--color-bg);
+}
+.app[data-gpu-tier="low"][data-state="running"] .display-frame,
+.app[data-gpu-tier="software"][data-state="running"] .display-frame {
+  box-shadow: none;
 }
 .display-frame:fullscreen {
   width: 100vw;

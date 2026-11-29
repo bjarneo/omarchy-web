@@ -37,8 +37,8 @@ const inlineCode =
   ├─ <strong class="text-accent font-semibold">unkernel.wasm (Linux 7.3.4 compiled to WebAssembly)</strong>
   │    ├─ Real Linux MMU, ext4, EROFS (zstd), overlayfs, cgroups, systemd
   │    └─ <strong class="text-accent font-semibold">kwemu</strong> aarch64 JIT running unmodified Arch Linux ARM binaries
-  ├─ <strong class="text-accent font-semibold">virgl.wasm (virglrenderer → WebGL2)</strong>
-  │    └─ Hardware-accelerated virtio-gpu 3D scanout (/dev/dri/card0 → ImageBitmap)
+  ├─ <strong class="text-accent font-semibold">GPU Worker (gpu-worker.js + virgl.wasm → WebGL2)</strong>
+  │    └─ Off-thread virtio-gpu 3D scanout over direct MessageChannel → zero-copy ImageBitmap
   └─ <strong class="text-accent font-semibold">Arch Linux ARM + Omarchy 4.5</strong>
        ├─ systemd 262 + udev + VT-less seatd (SEATD_VTBOUND=0)
        ├─ Hyprland 0.56 (Lua config, GLES 3.0, software cursor, AQ_NO_MODIFIERS=1)
