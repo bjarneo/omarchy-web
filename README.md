@@ -8,7 +8,7 @@ Boot real **Omarchy 4.5** (Arch Linux ARM, systemd, Hyprland 0.56, Quickshell, F
 ## How it works
 
 - **Linux 7.3.4 compiled to WebAssembly** (`unkernel.wasm`) runs the real Linux kernel, MMU, overlayfs, cgroups, and zstd EROFS natively in Wasm.
-- **`kwemu` aarch64 JIT** runs unmodified Arch Linux ARM binaries across up to 4 Web Workers (SMP).
+- **`kwemu` aarch64 JIT** runs unmodified Arch Linux ARM binaries across up to 16 Web Workers (SMP).
 - **`virgl.wasm` over WebGL2** exposes a hardware-accelerated `virtio-gpu` 3D device (`/dev/dri/card0`) to Hyprland.
 - **100% static Astro + Tailwind GitHub Pages delivery:** `public/sw.js` injects `COOP`/`COEP` headers for `SharedArrayBuffer`, stitches HTTP `Range` requests across `≤45 MiB` static chunks of a boot-ordered zstd EROFS rootfs (`omarchy.erofs` with a `KWDISTRO` sequential prefetch header), and caches streamed 4 MiB blocks + Wasm modules locally in Cache Storage for near-zero-network repeat boots. Your changes persist locally in IndexedDB.
 

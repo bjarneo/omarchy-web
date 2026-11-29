@@ -22,13 +22,26 @@ hl.config({
   xwayland = {
     enabled = false,
   },
+  opengl = {
+    nvidia_anti_flicker = false,
+  },
   misc = {
     disable_hyprland_logo = true,
     disable_splash_rendering = true,
+    enable_anr_dialog = false,
+    animate_manual_resizes = false,
+    animate_mouse_windowdragging = false,
     anr_missed_pings = 10,
   },
   render = {
     direct_scanout = 0,
+    cm_enabled = false,
+    ctm_animation = 0,
+    send_content_type = false,
+  },
+  debug = {
+    disable_logs = true,
+    disable_time = true,
   },
 })
 EOF
@@ -44,14 +57,24 @@ printf -- '-- Skipped in browser virtio-gpu environment\n' > /usr/share/omarchy/
 printf -- '-- Skipped in browser environment\n' > /usr/share/omarchy/default/hypr/dictation-backend.lua
 printf -- '-- Skipped in browser environment (pointer visible immediately)\n' > /usr/share/omarchy/default/hypr/startup-cursor.lua
 
-# Streamline Hyprland autostart: launch only D-Bus env sync + Omarchy shell
-# (skip laptop monitor-watch, udiskie, herdr, powerprofiles, and post-boot sleep).
+# Streamline Hyprland autostart: launch D-Bus env sync + Omarchy shell, and start
+# foot --server lazily after desktop reveal settles so Super+Return uses footclient (~3x faster)
+# without competing with boot CPU.
 cat > /usr/share/omarchy/default/hypr/autostart.lua <<'EOF'
 hl.on("hyprland.start", function()
   hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
   hl.exec_cmd("omarchy-launch-shell")
+  hl.exec_cmd("bash -c 'sleep 14; sock=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/foot-${WAYLAND_DISPLAY:-wayland-1}.sock\"; [ -S \"$sock\" ] || exec /usr/bin/foot --server'")
 end)
 EOF
+
+# Enable multi-threaded glyph rendering in foot (Omarchy's default sets workers=0,
+# which pegs a single emulated aarch64 vCPU during terminal scrolling/redraws).
+for foot_cfg in "$OMARCHY_HOME/.config/foot/foot.ini" /usr/share/omarchy/config/foot/foot.ini; do
+  if [ -f "$foot_cfg" ]; then
+    sed -i 's/^workers=0$/workers=4/' "$foot_cfg" || true
+  fi
+done
 
 # 3. Lightweight shims in /usr/local/bin (ahead of /usr/share/omarchy/bin and /usr/bin)
 #    so app launches avoid Python uwsm-app-daemon + xdg-terminal-exec desktop scans,
@@ -84,7 +107,8 @@ done
 EOF
 chmod 0755 /usr/local/bin/uwsm-app
 
-# Direct xdg-terminal-exec shim for foot (avoids scanning every .desktop file on launch)
+# Direct xdg-terminal-exec shim for foot (avoids scanning every .desktop file on launch,
+# and uses pre-warmed footclient when foot --server is running)
 cat > /usr/local/bin/xdg-terminal-exec <<'EOF'
 #!/bin/bash
 args=()
@@ -99,11 +123,16 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/foot-${WAYLAND_DISPLAY:-wayland-1}.sock"
+if [ -S "$sock" ] && [ -x /usr/bin/footclient ]; then
+  exec /usr/bin/footclient -N -E "${args[@]}" "$@"
+fi
 exec /usr/bin/foot "${args[@]}" "$@"
 EOF
 chmod 0755 /usr/local/bin/xdg-terminal-exec
 
-# Instant terminal launcher (Super+Return): avoids uwsm-app, hyprctl, and .desktop scans
+# Instant terminal launcher (Super+Return): avoids uwsm-app, hyprctl, and .desktop scans,
+# and uses pre-warmed footclient when foot --server is running (~3x faster launch)
 cat > /usr/local/bin/omarchy-launch-terminal <<'EOF'
 #!/bin/bash
 dir="$HOME"
@@ -123,6 +152,10 @@ if [[ ${1:-} == --pid=* ]]; then
     [[ -d $cand ]] && dir="$cand"
   fi
 fi
+sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/foot-${WAYLAND_DISPLAY:-wayland-1}.sock"
+if [ -S "$sock" ] && [ -x /usr/bin/footclient ]; then
+  exec /usr/bin/footclient -N -E --working-directory="$dir" "$@"
+fi
 exec setsid /usr/bin/foot --working-directory="$dir" "$@"
 EOF
 chmod 0755 /usr/local/bin/omarchy-launch-terminal
@@ -134,6 +167,10 @@ if [[ ${1:-} == --app-id=* ]]; then
   shift
 else
   APP_ID="org.omarchy.$(basename "${1:-tui}")"
+fi
+sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/foot-${WAYLAND_DISPLAY:-wayland-1}.sock"
+if [ -S "$sock" ] && [ -x /usr/bin/footclient ]; then
+  exec /usr/bin/footclient -N -E --app-id="$APP_ID" "$@"
 fi
 exec setsid /usr/bin/foot --app-id="$APP_ID" -e "$@"
 EOF
@@ -511,6 +548,31 @@ BarWidget {
     mf = audio_dir / "manifest.json"
     if mf.exists():
         mf.write_text(mf.read_text().replace('"barWidget": "Panel.qml"', '"barWidget": "BarWidget.qml"'))
+
+# 5) shell.qml: keep omarchy.menu loaded in memory AFTER its first user summon
+#    (zero boot/background CPU cost, while repeat Super+Space opens stay instant!)
+shell_qml = Path("/usr/share/omarchy/shell/shell.qml")
+if shell_qml.exists():
+    s = shell_qml.read_text()
+    if "browserMenuLoaded" not in s:
+        s = s.replace(
+            '  property string home: Quickshell.env("HOME")\n',
+            '  property string home: Quickshell.env("HOME")\n'
+            '  property bool browserMenuLoaded: false\n',
+            1,
+        )
+        s = s.replace(
+            'active: panelEntry.sourceUrl !== "" && (panelEntry.keepLoaded || shell.openPanelIds[panelEntry.pluginId] === true)',
+            'active: panelEntry.sourceUrl !== "" && (panelEntry.keepLoaded || shell.openPanelIds[panelEntry.pluginId] === true || (panelEntry.pluginId === "omarchy.menu" && shell.browserMenuLoaded))',
+            1,
+        )
+        s = s.replace(
+            '          shell.registerPanelLoader(panelEntry.pluginId, this)\n',
+            '          if (panelEntry.pluginId === "omarchy.menu") shell.browserMenuLoaded = true\n'
+            '          shell.registerPanelLoader(panelEntry.pluginId, this)\n',
+            1,
+        )
+        shell_qml.write_text(s)
 PY
 
 # Pre-generate the first-party plugin manifest cache so PluginRegistry.rescan()

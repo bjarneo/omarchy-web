@@ -32,7 +32,7 @@ const inlineCode =
 
       <pre class="my-7 mb-10 py-[18px] px-5 rounded-[9px] border border-[rgba(169,177,214,0.25)] bg-stage font-mono text-xs leading-[1.65] text-fg-muted overflow-x-auto"><strong class="text-accent font-semibold">Browser Tab (Static Astro + Tailwind Site on GitHub Pages)</strong>
   ├─ <strong class="text-accent font-semibold">Service Worker (sw.js)</strong>
-  │    ├─ Injects COOP/COEP headers → enables SharedArrayBuffer &amp; 4-vCPU SMP
+  │    ├─ Injects COOP/COEP headers → enables SharedArrayBuffer &amp; multi-vCPU SMP
   │    └─ Stitches pipelined Range reads across ≤45 MiB zstd EROFS chunks + 4 MiB Cache Storage
   ├─ <strong class="text-accent font-semibold">unkernel.wasm (Linux 7.3.4 compiled to WebAssembly)</strong>
   │    ├─ Real Linux MMU, ext4, EROFS (zstd), overlayfs, cgroups, systemd
@@ -50,7 +50,7 @@ const inlineCode =
           Booting a real Linux 7 kernel in WebAssembly
         </h2>
         <p class="m-0 text-[15px] leading-[1.72] text-fg-muted max-w-[68ch]">
-          Rather than emulating an x86 PC or faking POSIX syscalls in JavaScript, this runs <code class={inlineCode}>unkernel</code>: Linux 7.3.4 compiled straight to WebAssembly (<code class={inlineCode}>unkernel.wasm</code>) with a real software MMU and a multi-CPU SMP patch. Syscalls, page faults, overlayfs, cgroups, and EROFS run at WebAssembly speed, while unmodified <code class={inlineCode}>aarch64</code> Linux binaries run on <code class={inlineCode}>kwemu</code> (an interpreter + WebAssembly JIT across 4 Web Workers).
+          Rather than emulating an x86 PC or faking POSIX syscalls in JavaScript, this runs <code class={inlineCode}>unkernel</code>: Linux 7.3.4 compiled straight to WebAssembly (<code class={inlineCode}>unkernel.wasm</code>) with a real software MMU and a multi-CPU SMP patch. Syscalls, page faults, overlayfs, cgroups, and EROFS run at WebAssembly speed, while unmodified <code class={inlineCode}>aarch64</code> Linux binaries run on <code class={inlineCode}>kwemu</code> (an interpreter + WebAssembly JIT across up to 16 Web Workers).
         </p>
       </section>
 

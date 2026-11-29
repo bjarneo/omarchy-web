@@ -191,6 +191,7 @@ seed_bins = [
     "/usr/bin/kwbox",
     "/usr/bin/bash",
     "/usr/bin/foot",
+    "/usr/bin/footclient",
     "/usr/bin/socat",
     "/usr/bin/jq",
     "/usr/bin/pipewire",

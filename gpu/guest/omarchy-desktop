@@ -75,7 +75,11 @@ exec runuser -u "$U" -- env -i \
   XDG_SESSION_DESKTOP=Hyprland \
   XDG_SEAT=seat0 \
   LIBSEAT_BACKEND=seatd \
+  AQ_BACKEND=drm \
+  AQ_DRM_DEVICES=/dev/dri/card0 \
   AQ_NO_MODIFIERS=1 \
+  MESA_NO_ERROR=1 \
+  EGL_LOG_LEVEL=fatal \
   HYPRLAND_NO_RTWARNING=1 \
   HYPRLAND_NO_CRASHREPORTER=1 \
   MESA_GLES_VERSION_OVERRIDE=3.0 \

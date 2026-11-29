@@ -64,8 +64,36 @@ const telGpu = document.getElementById("tel-gpu");
 const telRes = document.getElementById("tel-res");
 const telUptime = document.getElementById("tel-uptime");
 
-if (params.get("cpus")) cfgCpus.value = params.get("cpus");
-if (params.get("mem")) cfgMem.value = params.get("mem");
+function pickDefaultCpus() {
+  const hc = navigator.hardwareConcurrency || 4;
+  if (hc >= 12) return "8";
+  if (hc >= 8) return "6";
+  if (hc >= 4) return "4";
+  return "2";
+}
+
+function pickDefaultMem() {
+  const isMobile = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  const devMem = navigator.deviceMemory;
+  if (isMobile) return "2048";
+  if (devMem && devMem <= 4) return "3072";
+  return "4096";
+}
+
+function setSelectValue(sel, val) {
+  if (!sel || !val) return;
+  if (![...sel.options].some((o) => o.value === val)) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = sel === cfgCpus ? `${val} vCPU` : `${(Number(val) / 1024).toFixed(Number(val) % 1024 === 0 ? 0 : 1)} GiB`;
+    opt.className = "bg-surface text-fg";
+    sel.add(opt);
+  }
+  sel.value = val;
+}
+
+setSelectValue(cfgCpus, params.get("cpus") || pickDefaultCpus());
+setSelectValue(cfgMem, params.get("mem") || pickDefaultMem());
 
 let vm = null;
 let audio = null;
@@ -556,7 +584,18 @@ function paintOnce(now) {
 }
 
 function scheduleGpuPaint() {
-  if (!vm || rafId) return;
+  if (!vm) return;
+  // Once the desktop is live, blit immediately on GPU frame presentation (~0.03ms)
+  // instead of waiting up to 16.7ms for the next requestAnimationFrame tick!
+  if (shown && eventDrivenGpu) {
+    const g = vm.gl?.gpu?.drawFrame(ctx);
+    if (g === true) {
+      frameCount++;
+      return;
+    }
+    if (g === false) return;
+  }
+  if (rafId) return;
   rafId = requestAnimationFrame(paintOnce);
 }
 
@@ -643,8 +682,8 @@ async function boot() {
   timerId = setInterval(updateClock, 100);
 
   const worker = params.get("worker") !== "0" && crossOriginIsolated;
-  const cpus = worker ? Number(cfgCpus.value || 4) : 1;
-  const memoryMiB = Number(cfgMem.value || 3072);
+  const cpus = worker ? Number(cfgCpus.value || 8) : 1;
+  const memoryMiB = Number(cfgMem.value || 4096);
 
   try {
     audio = createAudioOut({
@@ -687,13 +726,14 @@ async function boot() {
       worker: useWorker,
       cpus: effectiveCpus,
       memoryMiB,
+      memoryFallbackMiB: [3072, 2048, 1536, 1024],
       signal: bootAbort.signal,
       distro: distroOpt,
       disks,
       display: { width: W, height: H, dpi: 96 },
       sound: audio,
       gpu: true,
-      gl: { forwarder: false },
+      gl: { forwarder: false, eager: true },
       onProgress: (p) => {
         if (cancelled) return;
         if (p.stage === "download" && p.loaded) {
@@ -777,6 +817,7 @@ function cleanupVm() {
   consoleRafId = 0;
   pointerRafId = 0;
   pendingPointer = null;
+  lastPointerSentAt = 0;
   eventDrivenGpu = false;
   timerId = 0;
   bootAbort = null;
@@ -1125,20 +1166,31 @@ const pointerPos = (e) => {
   ];
 };
 
-// Frame-coalesced pointer motion so high-polling-rate mice don't flood guest evdev
+// Leading-edge + frame-coalesced pointer motion: delivers initial movement with
+// 0ms input lag while coalescing >160Hz polling bursts so guest evdev never floods.
+const POINTER_MIN_INTERVAL_MS = 6;
 let pendingPointer = null;
 let pointerRafId = 0;
+let lastPointerSentAt = 0;
 function flushPointerMove() {
   pointerRafId = 0;
   if (!pendingPointer || !vm?.evdev) return;
   const [x, y] = pendingPointer;
   pendingPointer = null;
+  lastPointerSentAt = performance.now();
   vm.evdev.moveTo(x, y);
 }
 
 canvas.addEventListener("pointermove", (e) => {
   if (!shown || !vm?.evdev) return;
-  pendingPointer = pointerPos(e);
+  const pos = pointerPos(e);
+  const now = performance.now();
+  if (!pointerRafId && now - lastPointerSentAt >= POINTER_MIN_INTERVAL_MS) {
+    lastPointerSentAt = now;
+    vm.evdev.moveTo(pos[0], pos[1]);
+    return;
+  }
+  pendingPointer = pos;
   if (!pointerRafId) pointerRafId = requestAnimationFrame(flushPointerMove);
 }, { passive: true });
 

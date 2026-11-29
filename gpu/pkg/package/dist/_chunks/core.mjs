@@ -5791,6 +5791,8 @@ var VirglGpuBackend = class {
 	#contexts = /* @__PURE__ */ new Set();
 	#pending = /* @__PURE__ */ new Map();
 	#submitted = /* @__PURE__ */ new Set();
+	#postedXfers = 0;
+	#postedBytes = 0;
 	constructor(link, log = () => {}) {
 		this.#link = link;
 		this.#log = log;
@@ -5812,6 +5814,8 @@ var VirglGpuBackend = class {
 		this.#pending.clear();
 		this.#submitted.clear();
 		this.#tail = null;
+		this.#postedXfers = 0;
+		this.#postedBytes = 0;
 		this.#link.reset();
 	}
 	blocker() {
@@ -5986,6 +5990,8 @@ var VirglGpuBackend = class {
 			this.#link.post(req);
 			return resp(GPU_RESP.OK_NODATA);
 		}
+		this.#postedXfers = 0;
+		this.#postedBytes = 0;
 		const r = this.#link.call(req);
 		return r instanceof Promise ? r.then((x) => resp(x.code || GPU_RESP.OK_NODATA)) : resp(r.code || GPU_RESP.OK_NODATA);
 	}
@@ -6039,13 +6045,22 @@ var VirglGpuBackend = class {
 				cmd: out,
 				data
 			};
-			if (!fenced) {
+			if (!fenced || !this.#tail && this.#postedXfers < 4 && this.#postedBytes + p.len <= 8388608) {
+				if (fenced) {
+					o.setUint32(4, dv.getUint32(4, true) & ~FLAG_FENCE, true);
+					this.#postedXfers++;
+					this.#postedBytes += p.len;
+				}
 				this.#link.post(req);
 				return resp(GPU_RESP.OK_NODATA);
 			}
+			this.#postedXfers = 0;
+			this.#postedBytes = 0;
 			const r = this.#link.call(req);
 			return r instanceof Promise ? r.then((x) => resp(x.code || GPU_RESP.OK_NODATA)) : resp(r.code || GPU_RESP.OK_NODATA);
 		}
+		this.#postedXfers = 0;
+		this.#postedBytes = 0;
 		const done = (x) => {
 			if (!x.code && x.data) {
 				const m = new Uint8Array(ctx.memory().buffer);
@@ -6062,6 +6077,10 @@ var VirglGpuBackend = class {
 	}
 	#rows(res, p, f) {
 		if (!res.backing?.length) return;
+		if (p.layers === 1 && (p.rows === 1 || p.srcStride === p.row)) {
+			f(p.offset, 0, p.row * p.rows);
+			return;
+		}
 		let at = 0;
 		for (let l = 0; l < p.layers; l++) for (let r = 0; r < p.rows; r++, at += p.row) f(p.offset + l * p.srcLayer + r * p.srcStride, at, p.row);
 	}
@@ -6154,6 +6173,7 @@ var GpuRenderer = class {
 	#bitmap = null;
 	#drawn = -1;
 	#hold = 0;
+	#holdPrev = 0;
 	#floor = 0;
 	#waits = [];
 	#polling = false;
@@ -6246,6 +6266,7 @@ var GpuRenderer = class {
 		for (const w of this.#waits) w.resolve();
 		this.#waits = [];
 		this.#hold = 0;
+		this.#holdPrev = 0;
 		this.#staleContexts.clear();
 		this.#staleResources.clear();
 		this.#idle.clear();
@@ -6478,12 +6499,16 @@ var GpuRenderer = class {
 	#fence(type, reply) {
 		const c = this.#core;
 		this.stats.fenced++;
-		const seq = c.gpu.fence();
-		if (type === GPU_CMD.TRANSFER_FROM_HOST_3D) {
-			this.#floor = seq;
-			if (!this.#strict) return reply;
+		let need;
+		if (this.#strict) {
+			need = c.gpu.fence();
+			if (type === GPU_CMD.TRANSFER_FROM_HOST_3D) this.#floor = need;
+		} else if (type === GPU_CMD.TRANSFER_FROM_HOST_3D) {
+			this.#floor = c.gpu.fence();
+			return reply;
+		} else {
+			need = this.#holdPrev;
 		}
-		const need = this.#strict ? seq : this.#hold;
 		if (!need || !this.#waits.length && this.#done(need)) return reply;
 		this.stats.parks++;
 		return new Promise((resolve) => {
@@ -6534,6 +6559,7 @@ var GpuRenderer = class {
 		this.#log("[gl] virtio-gpu: the WebGL2 context was lost (the browser dropped it: memory pressure, a GPU reset, the GPU process ended); every GL object of the guest went with it, so the GL programs running now fail (the guest's kernel logs \"response 0x1200\") and must be restarted; " + (this.#renew ? "the next GL program gets a new renderer" : "reload the page for a new renderer"));
 		this.stats.lastError = "the WebGL2 context was lost";
 		this.#hold = 0;
+		this.#holdPrev = 0;
 		for (const w of this.#waits) w.resolve();
 		this.#waits = [];
 		this.#setScanout(null);
@@ -6620,6 +6646,7 @@ var GpuRenderer = class {
 		this.stats.lastError = "";
 		this.#floor = 0;
 		this.#hold = 0;
+		this.#holdPrev = 0;
 		for (const ctx of this.#idle) if (!c.gpu.command(hdr(GPU_CMD.CTX_CREATE, ctx))) this.#contexts.add(ctx);
 		this.#idle.clear();
 		this.#log(`[gl] virtio-gpu: a new renderer is up after the loss (${this.stats.renewals} so far); ${this.#staleContexts.size} stale contexts and ${this.#staleResources.size} stale resources remain until their programs end`);
@@ -6694,6 +6721,7 @@ var GpuRenderer = class {
 			this.#log(`[gl] virtio-gpu: cannot present resource ${s.resource}`);
 			return;
 		}
+		this.#holdPrev = this.#hold;
 		this.#hold = c.gpu.fence();
 		this.#bitmap?.close();
 		this.#bitmap = typeof canvas.transferToImageBitmap === "function" ? canvas.transferToImageBitmap() : null;
@@ -20877,13 +20905,16 @@ var WorkerKernel = class {
 					break;
 				}
 				const rid = m.rid;
-				Promise.resolve(gpu.call(m.req)).then((reply) => {
+				const send = (reply) => {
 					if (!this.#result) this.#endpoint.post({
 						t: "gpu-reply",
 						rid,
 						reply
 					}, reply.data ? [reply.data.buffer] : void 0);
-				});
+				};
+				const res = gpu.call(m.req);
+				if (res instanceof Promise) res.then(send);
+				else send(res);
 				break;
 			}
 			case "gpu-start":
