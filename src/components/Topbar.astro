@@ -11,12 +11,12 @@ const {
   showGuideLink = true,
 } = Astro.props;
 
-const chromeBtn =
-  "chrome-btn inline-flex items-center gap-1.5 h-[30px] px-[11px] rounded-[6px] border border-[rgba(169,177,214,0.14)] bg-surface text-fg-muted text-[12.5px] font-medium no-underline cursor-pointer transition-[border-color,color,background-color] duration-150 hover:border-[rgba(169,177,214,0.25)] hover:text-fg hover:bg-surface-raised";
+const siteLink =
+  "site-link inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] text-fg-dim text-[12.5px] font-medium no-underline transition-[color,background-color] duration-150 hover:text-fg hover:bg-[rgba(169,177,214,0.08)]";
 ---
 
-<header class="flex items-center justify-between gap-4 px-5 max-[900px]:px-3.5 h-12 border-b border-[rgba(169,177,214,0.14)] bg-[rgba(11,12,18,0.92)]">
-  <div class="flex items-center gap-3.5 min-w-0">
+<header class="flex items-center justify-between gap-4 max-[700px]:gap-2 px-5 max-[900px]:px-3.5 h-12 border-b border-[rgba(169,177,214,0.14)] bg-[rgba(11,12,18,0.92)]">
+  <div class="flex items-center gap-3.5 max-[700px]:gap-2.5 flex-none">
     <a class="inline-flex items-center no-underline opacity-95 hover:opacity-100 transition-opacity duration-150" href="./" aria-label="Omarchy">
       <img src="./assets/logo-light.svg" alt="Omarchy" class="block h-5 w-auto" width="106" height="25" />
     </a>
@@ -26,35 +26,46 @@ const chromeBtn =
     </span>
   </div>
 
-  <div class="flex items-center gap-2 flex-wrap justify-end">
-    {showGuideLink && (
-      <a class={chromeBtn} href="./how-it-works.html">
+  <div class="topbar-actions flex items-center min-w-0 overflow-x-auto p-1 -m-1">
+    <nav class="site-links flex items-center gap-0.5 flex-none" aria-label="Project links">
+      {showGuideLink && (
+        <a class={siteLink} href="./how-it-works.html">
+          <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+          </svg>
+          <span>How it's made</span>
+        </a>
+      )}
+
+      <a class={siteLink} href="https://omarchy.org" target="_blank" rel="noopener noreferrer">
         <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
-          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+          <circle cx="12" cy="12" r="10"/>
+          <path d="M2 12h20"/>
+          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
         </svg>
-        <span>How it's made</span>
+        <span>omarchy.org</span>
       </a>
-    )}
 
-    <a class={chromeBtn} href="https://omarchy.org" target="_blank" rel="noopener noreferrer">
-      <span>omarchy.org</span>
-    </a>
+      <a class={siteLink} href="https://github.com/bjarneo/omarchy-web" target="_blank" rel="noopener noreferrer" title="GitHub Repository">
+        <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/>
+        </svg>
+        <span>GitHub</span>
+      </a>
 
-    <a class={chromeBtn} href="https://github.com/bjarneo/omarchy-web" target="_blank" rel="noopener noreferrer" title="GitHub Repository">
-      <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/>
-      </svg>
-      <span>GitHub</span>
-    </a>
+      <a class={siteLink} href="https://x.com/iamdothash" target="_blank" rel="noopener noreferrer" title="@iamdothash on X">
+        <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
+        </svg>
+        <span>@iamdothash</span>
+      </a>
+    </nav>
 
-    <a class={chromeBtn} href="https://x.com/iamdothash" target="_blank" rel="noopener noreferrer" title="@iamdothash on X">
-      <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
-      </svg>
-      <span>@iamdothash</span>
-    </a>
+    <span class="topbar-divider flex-none w-px h-4 mx-2.5 bg-[rgba(169,177,214,0.14)]" aria-hidden="true"></span>
 
-    <slot />
+    <div class="flex items-center gap-2 max-[700px]:gap-1 flex-none">
+      <slot />
+    </div>
   </div>
 </header>

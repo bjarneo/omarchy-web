@@ -6,7 +6,7 @@ const dockWs =
 ---
 
 <footer class="flex items-center justify-between gap-4 px-5 max-[900px]:px-3.5 h-[38px] border-t border-[rgba(169,177,214,0.14)] bg-[rgba(11,12,18,0.92)] text-xs text-fg-dim">
-  <div class="shortcuts flex items-center gap-2 overflow-hidden whitespace-nowrap" aria-label="Guest shortcuts">
+  <div class="shortcuts flex items-center gap-2 min-w-0 overflow-x-auto whitespace-nowrap" aria-label="Guest shortcuts">
     <button class={dockBtn} id="btn-super-sticky" type="button" aria-pressed="false" data-held="false" title="Click for one-shot Super on next key, or hold Alt / Right Alt (or physical Super in Fullscreen)">
       <kbd>Super</kbd> <span>Next key</span>
     </button>
@@ -27,7 +27,7 @@ const dockWs =
     </span>
     <label class="inline-flex items-center gap-[5px] ml-1 text-[11.5px] text-fg-dim" title="Choose which host key acts as Guest Super in windowed mode (Fullscreen captures physical Super directly)">
       <span>Super:</span>
-      <select id="cfg-super-key" class="select-chevron appearance-none h-6 pl-[7px] pr-[18px] rounded-[5px] border border-[rgba(169,177,214,0.14)] bg-surface text-fg-muted font-mono text-[11px] cursor-pointer hover:border-[rgba(169,177,214,0.25)] hover:text-fg">
+      <select id="cfg-super-key" class="select-chevron appearance-none h-6 pl-[7px] pr-[22px] rounded-[5px] border border-[rgba(169,177,214,0.14)] bg-surface text-fg-muted font-mono text-[11px] cursor-pointer hover:border-[rgba(169,177,214,0.25)] hover:text-fg">
         <option value="alt" selected class="bg-surface text-fg">Alt / Right Alt</option>
         <option value="ralt" class="bg-surface text-fg">Right Alt only</option>
         <option value="native" class="bg-surface text-fg">Physical Super</option>
@@ -38,7 +38,7 @@ const dockWs =
     </span>
   </div>
 
-  <div class="flex items-center gap-2 font-mono text-[11px] tabular-nums text-fg-dim whitespace-nowrap" id="telemetry">
+  <div class="flex items-center gap-2 font-mono text-[11px] tabular-nums text-fg-dim whitespace-nowrap max-[700px]:hidden" id="telemetry">
     <span id="tel-gpu">virtio-gpu 3D</span>
     <span class="opacity-45" aria-hidden="true">·</span>
     <span id="tel-res">1280×720</span>

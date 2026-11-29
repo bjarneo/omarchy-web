@@ -1,6 +1,6 @@
 ---
 ---
-<section class="launcher absolute inset-0 flex items-center justify-center px-12 py-9 max-[900px]:px-5 max-[900px]:py-6 transition-[opacity,transform] duration-300" id="launcher" aria-label="Boot Omarchy">
+<section class="launcher absolute inset-0 flex items-center-safe justify-center overflow-y-auto px-12 py-9 max-[900px]:px-5 max-[900px]:py-6 transition-[opacity,transform] duration-300" id="launcher" aria-label="Boot Omarchy">
   <div class="launcher-backdrop absolute inset-0 opacity-72 pointer-events-none" aria-hidden="true"></div>
   <div class="relative z-1 max-w-[580px] w-full text-center flex flex-col items-center">
     <img src="./assets/logo-light.svg" alt="" class="block h-[34px] w-auto mb-5 opacity-96" width="170" height="40" aria-hidden="true" />
@@ -60,7 +60,7 @@
             <option value="16" class="bg-surface text-fg">16 vCPU</option>
           </select>
         </label>
-        <span class="w-px h-3.5 bg-[rgba(169,177,214,0.14)]" aria-hidden="true"></span>
+        <span class="w-px h-3.5 bg-[rgba(169,177,214,0.14)] max-[700px]:hidden" aria-hidden="true"></span>
         <label class="inline-flex items-center gap-[7px]">
           <span>Memory</span>
           <select id="cfg-mem" class="select-chevron appearance-none border-0 bg-transparent text-fg font-mono text-xs font-medium cursor-pointer py-0.5 pr-[18px] pl-[5px] rounded-[4px] hover:bg-[rgba(169,177,214,0.08)]">
@@ -69,7 +69,7 @@
             <option value="4096" selected class="bg-surface text-fg">4 GiB</option>
           </select>
         </label>
-        <span class="w-px h-3.5 bg-[rgba(169,177,214,0.14)]" aria-hidden="true"></span>
+        <span class="w-px h-3.5 bg-[rgba(169,177,214,0.14)] max-[700px]:hidden" aria-hidden="true"></span>
         <label class="inline-flex items-center gap-[7px]" title="Lower resolution reduces GPU fillrate and upload load on older or software GPUs">
           <span>Display</span>
           <select id="cfg-res" class="select-chevron appearance-none border-0 bg-transparent text-fg font-mono text-xs font-medium cursor-pointer py-0.5 pr-[18px] pl-[5px] rounded-[4px] hover:bg-[rgba(169,177,214,0.08)]">

@@ -216,6 +216,40 @@
   font-size: 10px;
 }
 
+.topbar-actions,
+.shortcuts {
+  scrollbar-width: none;
+}
+.topbar-actions::-webkit-scrollbar,
+.shortcuts::-webkit-scrollbar {
+  display: none;
+}
+
 @media (max-width: 900px) {
   .shortcuts .host-note { display: none; }
+}
+
+/* Phones: icon-only top bar, and the frame fills the stage until the desktop runs. */
+@media (max-width: 700px) {
+  .chrome-btn > span,
+  .site-link > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .chrome-btn,
+  .site-link {
+    padding-inline: 8px;
+  }
+  .app:not([data-state="idle"]) .site-links,
+  .app:not([data-state="idle"]) .topbar-divider {
+    display: none;
+  }
+  .app:not([data-state="running"]) .display-frame {
+    aspect-ratio: auto;
+    height: 100%;
+  }
 }

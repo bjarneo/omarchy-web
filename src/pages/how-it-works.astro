@@ -30,10 +30,10 @@ const inlineCode =
         </p>
       </div>
 
-      <pre class="my-7 mb-10 py-[18px] px-5 rounded-[9px] border border-[rgba(169,177,214,0.25)] bg-stage font-mono text-xs leading-[1.65] text-fg-muted overflow-x-auto"><strong class="text-accent font-semibold">Browser Tab (Static Astro + Tailwind Site on GitHub Pages)</strong>
+      <pre class="my-7 mb-10 py-[18px] px-5 rounded-[9px] border border-[rgba(169,177,214,0.25)] bg-stage font-mono text-xs leading-[1.65] text-fg-muted overflow-x-auto"><strong class="text-accent font-semibold">Browser Tab (Static Astro + Tailwind site from a Cloudflare Worker + R2)</strong>
   ├─ <strong class="text-accent font-semibold">Service Worker (sw.js)</strong>
-  │    ├─ Injects COOP/COEP headers → enables SharedArrayBuffer &amp; multi-vCPU SMP
-  │    └─ Stitches pipelined Range reads across ≤45 MiB zstd EROFS chunks + 4 MiB Cache Storage
+  │    ├─ Stitches pipelined Range reads across ≤45 MiB zstd EROFS chunks
+  │    └─ Keeps streamed 4 MiB blocks + Wasm in Cache Storage for repeat boots
   ├─ <strong class="text-accent font-semibold">unkernel.wasm (Linux 7.3.4 compiled to WebAssembly)</strong>
   │    ├─ Real Linux MMU, ext4, EROFS (zstd), overlayfs, cgroups, systemd
   │    └─ <strong class="text-accent font-semibold">kwemu</strong> aarch64 JIT running unmodified Arch Linux ARM binaries
@@ -105,14 +105,15 @@ const inlineCode =
       <section class="mt-11 space-y-3.5">
         <h2 class="m-0 text-[1.35rem] font-bold tracking-[-0.02em] text-fg flex items-baseline gap-3">
           <span class="font-mono text-xs font-semibold text-accent flex-none">Step 5</span>
-          Shipping a multi-gigabyte desktop on static GitHub Pages
+          Shipping a multi-gigabyte desktop from Cloudflare R2
         </h2>
         <p class="m-0 text-[15px] leading-[1.72] text-fg-muted max-w-[68ch]">
-          GitHub Pages caps individual files at 100 MB, sites at 1 GB, and does not allow custom <code class={inlineCode}>COOP</code>/<code class={inlineCode}>COEP</code> HTTP headers needed for <code class={inlineCode}>SharedArrayBuffer</code>. To run 100% statically with zero external storage:
+          One Cloudflare Worker serves the site and the disk image from an R2 bucket. It sends the <code class={inlineCode}>COOP</code> and <code class={inlineCode}>COEP</code> headers that <code class={inlineCode}>SharedArrayBuffer</code> needs, so the tab is cross-origin isolated on the first load and every vCPU gets its own Web Worker:
         </p>
         <ul class="m-0 pl-5 list-disc space-y-1.5 text-[14.5px] leading-[1.7] text-fg-muted max-w-[68ch]">
-          <li><strong class="text-fg">Boot-ordered compressed EROFS image:</strong> <code class={inlineCode}>gpu/pack-pages.mjs</code> trims unused bare-metal bloat (down to ~690 MiB), builds a two-pass <code class={inlineCode}>zstd</code>-compressed EROFS image (<code class={inlineCode}>mkfs.erofs --incremental=data -zzstd,9 -L kwroot</code>) placing the boot hot-set and metadata contiguously at the front, and stamps an unkernel <code class={inlineCode}>KWDISTRO</code> header so the browser prefetches it sequentially while the kernel boots.</li>
-          <li><strong class="text-fg">45 MiB static chunks, pipelined Range stitching &amp; local caching:</strong> The EROFS file is split into <code class={inlineCode}>&lt;45 MiB</code> static files under <code class={inlineCode}>distros/chunks/</code> with a content-hashed JSON manifest. The Service Worker (<code class={inlineCode}>sw.js</code>) intercepts <code class={inlineCode}>Range</code> requests for <code class={inlineCode}>distros/omarchy.erofs</code>, pipelines multi-chunk reads with ETag cache-busting, persists streamed 4 MiB blocks and Wasm binaries in versioned Cache Storage for zero-chunk repeat boots, and injects <code class={inlineCode}>COOP: same-origin</code> + <code class={inlineCode}>COEP: require-corp</code> on every response.</li>
+          <li><strong class="text-fg">Boot-ordered compressed EROFS image:</strong> <code class={inlineCode}>gpu/pack-pages.mjs</code> trims unused bare-metal bloat (down to ~1.1 GiB), builds a two-pass <code class={inlineCode}>zstd</code>-compressed EROFS image (<code class={inlineCode}>mkfs.erofs --incremental=data -zzstd,9 -L kwroot</code>) placing the boot hot-set and metadata contiguously at the front, and stamps an unkernel <code class={inlineCode}>KWDISTRO</code> header so the browser prefetches it sequentially while the kernel boots.</li>
+          <li><strong class="text-fg">45 MiB immutable chunks, pipelined Range stitching &amp; local caching:</strong> The EROFS file is split into <code class={inlineCode}>&lt;45 MiB</code> chunks under <code class={inlineCode}>distros/chunks/&lt;digest&gt;/</code>. The folder name is the image hash, so a chunk URL never changes content and caches forever. The Worker answers each <code class={inlineCode}>Range</code> request straight from R2. The Service Worker (<code class={inlineCode}>sw.js</code>) intercepts <code class={inlineCode}>Range</code> requests for <code class={inlineCode}>distros/omarchy.erofs</code>, pipelines multi-chunk reads, and persists streamed 4 MiB blocks and Wasm binaries in versioned Cache Storage for zero-chunk repeat boots.</li>
+          <li><strong class="text-fg">Atomic releases:</strong> Each release of the app uploads to its own R2 prefix. The Worker switches to it in one deploy, so a visitor never gets a new page with an old disk manifest.</li>
           <li><strong class="text-fg">Persistent browser storage:</strong> User changes made inside the running Omarchy desktop are written to unkernel's built-in <code class={inlineCode}>kwdata</code> overlay stored locally in your browser's IndexedDB.</li>
         </ul>
       </section>
