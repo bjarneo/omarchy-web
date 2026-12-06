@@ -5,7 +5,10 @@
   "main": "worker.mjs",
   "compatibility_date": "2026-11-29",
   "workers_dev": true,
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "omarchy-web" }]
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "omarchy-web" }],
+  // The Worker sends every request to REDIRECT_URL and serves no files from R2.
+  // To serve the site again, remove this line and run gpu/deploy-cloudflare.sh.
+  "vars": { "REDIRECT_URL": "https://try.omarchy.org/" }
   // To add a custom domain, add this line and deploy again:
   // "routes": [{ "pattern": "omarchy.example.com", "custom_domain": true }]
 }

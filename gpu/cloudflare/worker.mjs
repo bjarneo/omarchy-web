@@ -6,6 +6,9 @@
 //
 // SITE_RELEASE selects the live app release. gpu/deploy-cloudflare.sh sets it with
 // `wrangler deploy --var`, after every object of that release is in R2.
+//
+// When REDIRECT_URL is set, the Worker serves no files. It sends every request to
+// REDIRECT_URL, and /sw.js removes the old service worker and its Cache Storage.
 
 const CHUNK_PATH = /^\/distros\/chunks\/[0-9a-f]{16}\/\d{3}\.bin$/;
 const SAFE_PATH = /^(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?$/;
@@ -90,8 +93,35 @@ function fitRange(range, size) {
 
 const unsatisfiable = (size) => text(416, "Range Not Satisfiable", { "content-range": `bytes */${size}` });
 
+// Replaces the site's service worker. When a browser checks the old worker for updates,
+// it installs this one, which deletes Cache Storage and unregisters itself.
+// IndexedDB holds the visitor's VM changes and stays.
+const CLEANUP_SW = `self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) await caches.delete(key);
+    await self.registration.unregister();
+  })());
+});
+`;
+
+// The target site has no copy of the old paths, so every path goes to REDIRECT_URL itself.
+// The short max-age lets a later deploy remove the redirect.
+function redirect(request, target) {
+  if (new URL(request.url).pathname === "/sw.js") {
+    return new Response(CLEANUP_SW, {
+      headers: { "content-type": TYPES.js, "cache-control": "no-store" },
+    });
+  }
+  return new Response(null, {
+    status: 301,
+    headers: { location: target, "cache-control": "public, max-age=3600" },
+  });
+}
+
 export default {
   async fetch(request, env) {
+    if (env.REDIRECT_URL) return redirect(request, env.REDIRECT_URL);
     if (request.method !== "GET" && request.method !== "HEAD") {
       return text(405, "Method Not Allowed", { allow: "GET, HEAD" });
     }

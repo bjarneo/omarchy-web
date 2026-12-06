@@ -82,9 +82,14 @@ fi
 # 3. Worker.
 if [[ $CF_TARGET == local ]]; then
   echo "[cf] Starting wrangler dev with release $RELEASE"
-  wrangler dev --var "SITE_RELEASE:$RELEASE" --persist-to "$CF_DIR/.wrangler/state" \
+  # An empty REDIRECT_URL turns off the redirect in wrangler.jsonc, so wrangler dev serves the site.
+  wrangler dev --var "SITE_RELEASE:$RELEASE" --var "REDIRECT_URL:" --persist-to "$CF_DIR/.wrangler/state" \
     --ip 127.0.0.1 --port "${PORT:-8787}"
 else
   wrangler deploy --var "SITE_RELEASE:$RELEASE"
-  echo "[cf] Release $RELEASE is live"
+  if grep -qE '^\s*"vars".*"REDIRECT_URL"' "$CONFIG"; then
+    echo "[cf] Release $RELEASE is in R2. The Worker redirects. See REDIRECT_URL in $CONFIG."
+  else
+    echo "[cf] Release $RELEASE is live"
+  fi
 fi

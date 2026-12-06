@@ -2,9 +2,8 @@
 
 Boot real **Omarchy 4.5** (Arch Linux ARM, systemd, Hyprland 0.56, Quickshell, Foot, Neovim, Btop, Fastfetch) locally inside a browser tab — no remote desktop stream, no VNC, and no server-side VM.
 
-- **Live site:** https://omarchy-web.dothash.workers.dev/
-- **How it's made:** https://omarchy-web.dothash.workers.dev/how-it-works
-- **Old GitHub Pages URL:** https://bjarneo.github.io/omarchy-web/ redirects to the live site.
+- **Live site:** https://try.omarchy.org/
+- **Old URLs:** https://omarchy-web.dothash.workers.dev/ and https://bjarneo.github.io/omarchy-web/ redirect to https://try.omarchy.org/.
 
 ## How it works
 
@@ -94,9 +93,25 @@ Old releases and old disk versions stay in R2. Each disk version is about 1.2 GB
 
 To add a custom domain, uncomment the `routes` line in `gpu/cloudflare/wrangler.jsonc` and deploy again.
 
+## Cloudflare redirect
+
+The Worker sends every request to https://try.omarchy.org/ and serves no files from R2. The `REDIRECT_URL` var in `gpu/cloudflare/wrangler.jsonc` turns on this redirect. Every path goes to the home page, because https://try.omarchy.org/ has no copy of the old paths.
+
+The Worker also serves a new `/sw.js`. When a browser checks the old service worker for updates, it installs the new one. The new service worker deletes Cache Storage and unregisters itself. IndexedDB keeps the visitor's VM changes.
+
+To deploy the redirect without an upload to R2, run:
+
+```bash
+npx wrangler@4.169.1 deploy --config gpu/cloudflare/wrangler.jsonc
+```
+
+`npm run deploy` also keeps the redirect. `npm run deploy:local` turns off the redirect, so `wrangler dev` serves the site.
+
+To serve the site again, remove the `vars` line from `gpu/cloudflare/wrangler.jsonc` and run `npm run deploy`.
+
 ## GitHub Pages redirect
 
-https://bjarneo.github.io/omarchy-web/ sends every path to the same path on the live site. Before the redirect, it removes the old service worker and its Cache Storage. IndexedDB keeps the visitor's VM changes on the old origin.
+https://bjarneo.github.io/omarchy-web/ sends every path to https://try.omarchy.org/. Before the redirect, it removes the old service worker and its Cache Storage. IndexedDB keeps the visitor's VM changes on the old origin.
 
 The redirect pages are in `gpu/gh-pages-redirect/`. To publish them to the `gh-pages` branch, run:
 

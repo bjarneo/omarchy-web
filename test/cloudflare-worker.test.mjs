@@ -64,3 +64,27 @@ test("Cloudflare HEAD requests include the object length without a body", async 
 test("Cloudflare rejects unsupported methods", async () => {
   assert.equal((await serve({ method: "POST" })).status, 405);
 });
+
+const redirectEnv = { REDIRECT_URL: "https://try.omarchy.org/" };
+
+for (const path of ["/", "/how-it-works?x=1", "/distros/chunks/0123456789abcdef/000.bin"]) {
+  test(`Cloudflare redirects ${path} to the home page of REDIRECT_URL`, async () => {
+    const response = await worker.fetch(new Request(`https://example.test${path}`), redirectEnv);
+    assert.equal(response.status, 301);
+    assert.equal(response.headers.get("location"), "https://try.omarchy.org/");
+  });
+}
+
+test("Cloudflare redirect replaces the service worker with one that clears Cache Storage", async () => {
+  const response = await worker.fetch(new Request("https://example.test/sw.js"), redirectEnv);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /^text\/javascript/);
+  const body = await response.text();
+  assert.match(body, /caches\.delete/);
+  assert.match(body, /registration\.unregister/);
+});
+
+test("Cloudflare serves the site when REDIRECT_URL is empty", async () => {
+  const response = await serve({}, { REDIRECT_URL: "" });
+  assert.equal(response.status, 200);
+});

@@ -4,22 +4,19 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Omarchy in a Tab has moved</title>
-    <link rel="canonical" href="https://omarchy-web.dothash.workers.dev/" />
-    <noscript><meta http-equiv="refresh" content="0; url=https://omarchy-web.dothash.workers.dev/" /></noscript>
+    <link rel="canonical" href="https://try.omarchy.org/" />
+    <noscript><meta http-equiv="refresh" content="0; url=https://try.omarchy.org/" /></noscript>
     <style>
       body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1a1b26; color: #c0caf5; font: 16px/1.5 system-ui, sans-serif; }
       a { color: #7aa2f7; }
     </style>
     <script>
-      // Sends every old GitHub Pages path to the same path on Cloudflare.
+      // Sends every old GitHub Pages path to try.omarchy.org. That site has no copy of
+      // the old paths, so every path goes to its home page.
       // It first removes the old service worker and its Cache Storage, which can hold
       // hundreds of MB of disk blocks. IndexedDB holds the visitor's VM changes and stays.
       (function () {
-        var target = "https://omarchy-web.dothash.workers.dev";
-        var base = "/omarchy-web";
-        var path = location.pathname.indexOf(base) === 0 ? location.pathname.slice(base.length) : "/";
-        if (path.charAt(0) !== "/") path = "/" + path;
-        var url = target + path + location.search + location.hash;
+        var url = "https://try.omarchy.org/";
 
         var cleanup = Promise.all([
           navigator.serviceWorker
@@ -39,6 +36,6 @@
     </script>
   </head>
   <body>
-    <p>Omarchy in a Tab has moved to <a href="https://omarchy-web.dothash.workers.dev/">omarchy-web.dothash.workers.dev</a>.</p>
+    <p>Omarchy in a Tab has moved to <a href="https://try.omarchy.org/">try.omarchy.org</a>.</p>
   </body>
 </html>

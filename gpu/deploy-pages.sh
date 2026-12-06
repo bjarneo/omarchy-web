@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes the redirect in gpu/gh-pages-redirect/ to the gh-pages branch.
-# The old GitHub Pages site then sends every visitor to the Cloudflare site
+# The old GitHub Pages site then sends every visitor to try.omarchy.org
 # and removes the old service worker and its cached disk blocks.
 # Each run replaces the gh-pages branch with one new commit.
 set -euo pipefail
@@ -19,7 +19,7 @@ cp "$SRC/index.html" "$WORK/how-it-works.html"
 cd "$WORK"
 git init -q -b gh-pages
 git add -A
-git commit -q -m "Redirect GitHub Pages to Cloudflare"
+git commit -q -m "Redirect GitHub Pages to try.omarchy.org"
 git push --force "$REMOTE_URL" gh-pages
 
 echo "Deployed the GitHub Pages redirect to $REMOTE_URL"
